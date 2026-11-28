@@ -1,0 +1,86 @@
+name: gems-model
+# Builds five years of daily prices for every listed company (8 parallel jobs, one stretch of
+# dates each), then fits the gem model on earlier years and tests it on later ones.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 1 * *" # refit monthly, 07:30 IST on the 1st
+concurrency:
+  group: gems
+  cancel-in-progress: false
+permissions:
+  contents: write # commits the refitted model
+jobs:
+  chunk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Restore download cache
+        uses: actions/cache/restore@v4
+        with:
+          path: backend/data/cache.sqlite
+          key: gems-cache-${{ matrix.chunk }}-none
+          restore-keys: gems-cache-${{ matrix.chunk }}-
+      - working-directory: backend
+        run: uv sync --frozen
+      - name: Download this stretch of dates
+        working-directory: backend
+        env:
+          CHUNK: ${{ matrix.chunk }}
+        run: uv run python scripts/build_panel.py --chunk "$CHUNK/8" --out "$RUNNER_TEMP/panel"
+      - name: Save download cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: backend/data/cache.sqlite
+          key: gems-cache-${{ matrix.chunk }}-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panel-${{ matrix.chunk }}
+          path: ${{ runner.temp }}/panel
+          retention-days: 3
+
+  fit:
+    needs: chunk
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: panel-*
+          path: ${{ runner.temp }}/panel
+      - working-directory: backend
+        run: uv sync --frozen
+      - name: Join slices
+        working-directory: backend
+        run: uv run python scripts/merge_panel.py "$RUNNER_TEMP/panel"
+      - name: Fit and test
+        working-directory: backend
+        run: uv run python scripts/gems_fit.py | tee "$RUNNER_TEMP/gems-fit.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gems-result
+          path: |
+            backend/data/gems/eval.json
+            backend/config/gem_model.json
+            ${{ runner.temp }}/gems-fit.txt
+      - name: Save price history for daily scoring
+        uses: actions/cache/save@v4
+        with:
+          path: backend/data/gems
+          key: gems-panel-${{ github.run_id }}
+      - name: Commit the refitted model
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/config/gem_model.pkl backend/config/gem_model.json
+          git commit -m "chore: refit gem model" || echo "no change"
+          git push
