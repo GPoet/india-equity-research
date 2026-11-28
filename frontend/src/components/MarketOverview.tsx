@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { PeriodSwitch } from "@/components/PeriodSwitch";
 import { api, ApiError, type Mover, type Overview, type Period } from "@/lib/api";
 import { passes, type Filters } from "@/lib/filters";
-import { crore, inrShort, pct, rupees, shares } from "@/lib/format";
+import { inrShort, pct, rupees, shares } from "@/lib/format";
 
 const SHOWN = 10;
 
