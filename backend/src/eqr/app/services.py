@@ -271,6 +271,11 @@ class LiveServices:
         if self._scanner is not None:
             self._scanner.stop()
 
+    def gems(self) -> dict[str, Any]:
+        """Today's gem list (scripts/gems_score.py), or a note that it is not built yet."""
+        data = _read_json(self.ctx.data_dir / "gems" / "latest.json")
+        return data or {"rows": [], "missing": True}
+
     def scan(self) -> dict[str, Any]:
         return self.scanner.status()
 

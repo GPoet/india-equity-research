@@ -62,6 +62,9 @@ class FakeServices:
     def backtest(self):
         return None
 
+    def gems(self):
+        return {"rows": [], "missing": True}
+
     def scan(self):
         return {"running": False, "progress": {}, "latest": None}
 
@@ -227,3 +230,7 @@ def test_scan_endpoints(client) -> None:
     assert client.get("/api/scan").json()["running"] is False
     assert client.post("/api/scan").status_code == 403  # same CSRF guard as research
     assert client.post("/api/scan", headers=H).json()["started"] is True
+
+
+def test_gems_endpoint(client) -> None:
+    assert client.get("/api/gems").json()["missing"] is True

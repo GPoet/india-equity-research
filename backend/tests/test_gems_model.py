@@ -28,8 +28,19 @@ def panel(n_days=400, keys=("A", "B")):
         for day in days:
             prev = price
             price = prev * (1 + rng.normal(0.002 if k == "A" else -0.001, 0.02))
-            rows.append({"day": day, "key": k, "close": price, "prev": prev, "volume": 1e5,
-                         "turnover": 1e7, "series": "EQ", "isin": "INE" + k, "exchange": "NSE"})
+            rows.append(
+                {
+                    "day": day,
+                    "key": k,
+                    "close": price,
+                    "prev": prev,
+                    "volume": 1e5,
+                    "turnover": 1e7,
+                    "series": "EQ",
+                    "isin": "INE" + k,
+                    "exchange": "NSE",
+                }
+            )
     return pd.DataFrame(rows), days
 
 
@@ -52,7 +63,9 @@ def test_features_use_only_the_past_and_labels_the_next_quarter() -> None:
     a = df[df["key"] == "A"].reset_index(drop=True)
     i = a.index[a["day"] == row["day"]][0]
     if i + 63 < len(a):
-        assert row["fwd_return"] == pytest.approx(a.loc[i + 63, "close"] / a.loc[i, "close"] - 1, rel=1e-3)
+        assert row["fwd_return"] == pytest.approx(
+            a.loc[i + 63, "close"] / a.loc[i, "close"] - 1, rel=1e-3
+        )
 
 
 def test_fit_and_evaluate_run_end_to_end() -> None:
@@ -62,3 +75,43 @@ def test_fit_and_evaluate_run_end_to_end() -> None:
     model = fit(feats[feats["day"] < split])
     result = evaluate(model, feats[feats["day"] >= split], top_n=3)
     assert result["picks"]["n"] > 0 and 0 <= result["picks"]["hit_rate"] <= 1
+
+
+def test_daily_score_ranks_and_sizes_positions() -> None:
+    from eqr.gems.daily import CAPACITY_SHARE, score
+
+    df, _ = panel(700, keys=tuple("ABCDEFGHIJ"))
+    model = fit(build(df, {}))
+    rows = score(
+        df,
+        {},
+        model,
+        {"A": {"name": "Alpha", "ticker": "A"}},
+        {"A": {"signal": "Undervalued", "red_flags": []}},
+    )
+    assert rows and all(0 <= r["p_gain"] <= 1 for r in rows)
+    ranks = [r["p_gain"] - 0.5 * r["p_crash"] for r in rows]
+    assert ranks == sorted(ranks, reverse=True)
+    a = next(r for r in rows if r["key"] == "A")
+    assert a["name"] == "Alpha" and a["signal"] == "Undervalued"
+    assert a["capacity"] == pytest.approx(a["turnover"] * CAPACITY_SHARE)
+
+
+def test_companies_only_drops_etfs_and_dual_listing_duplicates() -> None:
+    from eqr.gems.features import companies_only
+
+    d = date(2026, 11, 27)
+    rows = pd.DataFrame(
+        [
+            {"day": d, "key": "ESABINDIA", "isin": "INE284A01012", "exchange": "NSE"},
+            {
+                "day": d,
+                "key": "BSE:500133",
+                "isin": "INE284A01012",
+                "exchange": "BSE",
+            },  # same company
+            {"day": d, "key": "BSE:999", "isin": "INE999Z01011", "exchange": "BSE"},  # BSE-only
+            {"day": d, "key": "GROWWPSUBK", "isin": "INF0000ETF01", "exchange": "NSE"},  # ETF
+        ]
+    )
+    assert list(companies_only(rows)["key"]) == ["ESABINDIA", "BSE:999"]

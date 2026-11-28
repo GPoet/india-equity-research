@@ -21,6 +21,7 @@ TARGET_AFTER_TAX = 0.20
 GAIN_BAR = round(TARGET_AFTER_TAX / (1 - TAX) + COSTS, 4)  # gross quarterly gain needed (~0.2675)
 CRASH_BAR = -0.20
 TOP_N = 20
+LIQUID = 1e7  # Rs 1 crore a day
 
 
 def after_tax(gross: np.ndarray) -> np.ndarray:
@@ -111,10 +112,15 @@ def evaluate(model: GemModel, test: pd.DataFrame, top_n: int = TOP_N) -> dict[st
     by_month = picks.groupby("day").apply(
         lambda d: float(after_tax(d["fwd_return"].to_numpy()).mean()), include_groups=False
     )
+    liquid = known[known["avg_turnover"] >= LIQUID]
+    liquid_picks = liquid.sort_values("rank", ascending=False).groupby("day").head(top_n)
     return {
         "months": int(known["day"].nunique()),
         "picks": stats(picks),
         "everything": stats(known),
+        # the same test on stocks trading Rs 1 crore+ a day, where larger positions are possible
+        "liquid_picks": stats(liquid_picks),
+        "liquid_everything": stats(liquid),
         "pick_month_after_tax": {str(k): v for k, v in by_month.items()},
         "months_picks_hit_20pct_after_tax": int((by_month >= TARGET_AFTER_TAX).sum()),
     }

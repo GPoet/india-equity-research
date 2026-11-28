@@ -15,3 +15,14 @@ def test_old_bse_file_keeps_company_shares_only() -> None:
     r = rows["BSE:500002"]
     assert r["close"] == 2091.0 and r["prev"] == 2075.8 and r["isin"] == "INE117A01022"
     assert r["series"] == "A" and r["volume"] == 5034 and r["day"] == date(2022, 3, 15)
+
+
+def test_no_trading_days_gives_an_empty_table() -> None:
+    from eqr.gems.panel import build_panel
+
+    class NoCalls:
+        def get_bytes(self, url):
+            raise AssertionError("weekend: nothing should be fetched")
+
+    df = build_panel(NoCalls(), NoCalls(), None, date(2026, 11, 28), date(2026, 11, 29))
+    assert df.empty and "close" in df.columns

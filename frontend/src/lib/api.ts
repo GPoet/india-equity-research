@@ -253,6 +253,46 @@ export type ScanStatus = {
   partial?: ScanResult | null;
 };
 
+export type Gem = {
+  key: string;
+  symbol: string;
+  ticker: string;
+  name: string;
+  link: string | null;
+  exchange: string;
+  series: string;
+  price: number;
+  volume: number;
+  turnover: number;
+  capacity: number;
+  p_gain: number;
+  p_crash: number;
+  ret_21: number | null;
+  ret_63: number | null;
+  from_high: number | null;
+  vol_surge: number | null;
+  circuits_60: number | null;
+  signal: string | null;
+  red_flags: string[];
+};
+type GemStats = { n: number; hit_rate: number; crash_rate: number; mean_after_tax: number; median_after_tax: number };
+export type Gems = {
+  as_of?: string;
+  gain_bar?: number;
+  crash_bar?: number;
+  tested_on?: string;
+  missing?: boolean;
+  test?: {
+    months?: number;
+    picks?: GemStats;
+    everything?: GemStats;
+    liquid_picks?: GemStats;
+    liquid_everything?: GemStats;
+    months_picks_hit_20pct_after_tax?: number;
+  };
+  rows: Gem[];
+};
+
 export type HorizonForecast = {
   horizon: string;
   days: number;
@@ -398,6 +438,7 @@ const staticApi = {
   },
   sectors: () => call<{ as_of: string; sectors: SectorStat[] }>("/data/sectors.json"),
   overview: () => call<Overview>("/data/overview.json"),
+  gems: () => call<Gems>("/data/gems.json"),
   scan: () => call<ScanStatus>("/data/scan.json"),
   forecast: async (s: string) => (await staticCompany(s)).forecast,
   sentiment: async (): Promise<SentimentState> => ({ status: "disabled", error: "X sentiment is not set up on the hosted site" }),
@@ -413,6 +454,7 @@ export const api = {
   sector: (s: string) => call<SectorPicture>(`/api/company/${encodeURIComponent(s)}/sector`),
   sectors: () => call<{ as_of: string; sectors: SectorStat[] }>(`/api/sectors`),
   overview: () => call<Overview>(`/api/overview`),
+  gems: () => call<Gems>(`/api/gems`),
   scan: () => call<ScanStatus>(`/api/scan`),
   startScan: () => call<ScanStatus>(`/api/scan`, { method: "POST", headers: { "X-Equity-Desk": "1" } }),
   forecast: (s: string) => call<Forecast>(`/api/company/${encodeURIComponent(s)}/forecast`),

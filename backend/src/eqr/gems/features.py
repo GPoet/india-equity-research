@@ -66,8 +66,24 @@ def daily_returns(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> p
     return pd.Series(np.log(move), index=df.index)
 
 
-def build(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> pd.DataFrame:
-    """One row per (stock, sample date) with signals and, where known, the next-quarter outcome."""
+def companies_only(df: pd.DataFrame) -> pd.DataFrame:
+    """Company shares only (INE ISINs: no ETFs or fund units), each company once: a BSE row is
+    dropped when the same ISIN traded on NSE that day, so dual-listed stocks are not counted twice."""
+    isin = df["isin"].astype(str)
+    df = df[isin.str.startswith("INE")]
+    nse = df[df["exchange"].astype(str) == "NSE"]
+    on_nse = set(zip(nse["day"], nse["isin"].astype(str), strict=True))
+    is_bse = df["exchange"].astype(str) == "BSE"
+    dup = is_bse & pd.Series(
+        [(d, i) in on_nse for d, i in zip(df["day"], df["isin"].astype(str), strict=True)],
+        index=df.index,
+    )
+    return df[~dup]
+
+
+def signals(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> pd.DataFrame:
+    """Every (stock, day) row with its signals (using only the past) and next-quarter outcome."""
+    df = companies_only(df)
     df = df.sort_values(["key", "day"]).reset_index(drop=True)
     df["r"] = daily_returns(df, factors).fillna(0.0)
     g = df.groupby("key", observed=True, sort=False)
@@ -99,14 +115,41 @@ def build(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> pd.DataFr
     df["fwd"] = g["lp"].shift(-QUARTER) - df["lp"]  # next-quarter log return (NaN if unknown)
     df["avg_turnover"] = roll("turnover", 20, "mean", 10)
 
-    days = np.sort(df["day"].unique())
-    sample_days = set(days[::SAMPLE_EVERY])
-    out = df[df["day"].isin(sample_days)].copy()
-    out = out[
-        (out["avg_turnover"] >= MIN_TURNOVER) & (out["close"] >= MIN_PRICE) & out["ret_63"].notna()
-    ]
+    return df
+
+
+def _eligible(rows: pd.DataFrame) -> pd.DataFrame:
+    out = rows[
+        (rows["avg_turnover"] >= MIN_TURNOVER)
+        & (rows["close"] >= MIN_PRICE)
+        & rows["ret_63"].notna()
+    ].copy()
     out["breadth_63"] = out.groupby("day")["ret_63"].transform("median")  # how the whole market did
     out["fwd_return"] = np.exp(out["fwd"]) - 1
     return out[
-        ["day", "key", "exchange", "series", "close", "avg_turnover", *FEATURES, "fwd_return"]
+        [
+            "day",
+            "key",
+            "exchange",
+            "series",
+            "isin",
+            "close",
+            "volume",
+            "avg_turnover",
+            *FEATURES,
+            "fwd_return",
+        ]
     ]
+
+
+def build(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> pd.DataFrame:
+    """One row per (stock, sample date) with signals and, where known, the next-quarter outcome."""
+    full = signals(df, factors)
+    days = np.sort(full["day"].unique())
+    return _eligible(full[full["day"].isin(set(days[::SAMPLE_EVERY]))])
+
+
+def latest(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> pd.DataFrame:
+    """Signals for every eligible stock on the most recent day (for daily scoring)."""
+    full = signals(df, factors)
+    return _eligible(full[full["day"] == full["day"].max()])

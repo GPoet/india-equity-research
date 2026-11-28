@@ -2,6 +2,7 @@
 
 import { DailyScan } from "@/components/DailyScan";
 import { FilterBar } from "@/components/FilterBar";
+import { GemsPanel } from "@/components/GemsPanel";
 import { MarketOverview } from "@/components/MarketOverview";
 import { useFilters } from "@/lib/filters";
 
@@ -11,6 +12,7 @@ export function MarketsView() {
   return (
     <>
       <FilterBar filters={filters} />
+      <GemsPanel filters={filters} />
       <DailyScan filters={filters} />
       <MarketOverview filters={filters} />
     </>

@@ -88,6 +88,23 @@ jobs:
         with:
           path: backend/data
           key: eqr-data-${{ github.run_id }}
+      - name: Restore gem price history
+        uses: actions/cache/restore@v4
+        with:
+          path: backend/data/gems
+          key: gems-panel-none
+          restore-keys: gems-panel-
+      - name: Score today's gems
+        continue-on-error: true # the rest of the site still publishes
+        working-directory: backend
+        run: uv run python scripts/gems_score.py
+      - name: Save gem price history
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: backend/data/gems
+          key: gems-panel-${{ github.run_id }}
       - name: Export site data
         working-directory: backend
         run: uv run python scripts/export_site.py

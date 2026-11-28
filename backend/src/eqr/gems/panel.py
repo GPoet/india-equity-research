@@ -133,7 +133,8 @@ def build_panel(
                 if progress and n % 50 == 0:
                     print(f"  {d}: {n} trading days, {len(rows):,} rows", flush=True)
         d += timedelta(days=1)
-    df = pd.DataFrame(rows)
+    columns = ["day", "close", "prev", "volume", "turnover", "series", "isin", "key", "exchange"]
+    df = pd.DataFrame(rows, columns=columns)  # no trading days in the range: empty, same columns
     for col in ("close", "prev", "volume", "turnover"):
         df[col] = df[col].astype("float32" if col != "turnover" else "float64")
     for col in ("key", "series", "isin", "exchange"):
