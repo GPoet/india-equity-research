@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { Volume } from "@/components/MarketOverview";
 import { api, ApiError, type Gem, type Gems } from "@/lib/api";
 import { passes, type Filters } from "@/lib/filters";
-import { crore, pct, rupees } from "@/lib/format";
+import { inrShort, pct, rupees } from "@/lib/format";
 
 const SHOWN = 20;
 
@@ -126,7 +126,7 @@ export function GemsPanel({ filters }: { filters: Filters }) {
                       <td className="num"><span className={(g.ret_63 ?? 0) >= 0 ? "up" : "down"}>{g.ret_63 === null ? "–" : pct(Math.exp(g.ret_63) - 1, true, 0)}</span></td>
                       <td className="num">{g.from_high === null ? "–" : pct(g.from_high, true, 0)}</td>
                       <td className="num">{g.vol_surge === null ? "–" : `${g.vol_surge.toFixed(1)}×`}</td>
-                      <td className="num">{crore(g.capacity)}</td>
+                      <td className="num">{inrShort(g.capacity)}</td>
                       <td>
                         <span className={`tag ${signalTone(g.signal)}`}>{g.signal ?? "Not scanned"}</span>
                         {g.red_flags.length > 0 && <div className="stock-name" title={g.red_flags.join("; ")}>red flags</div>}

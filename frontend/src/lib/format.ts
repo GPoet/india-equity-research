@@ -42,3 +42,11 @@ export function shares(x: number | null | undefined): string {
   if (x >= 1e5) return (x / 1e5).toFixed(1) + " L";
   return inr.format(x);
 }
+
+// Money in the unit that keeps it readable: Rs 3.2 cr, Rs 4.5 L, Rs 85,000.
+export function inrShort(x: number | null | undefined): string {
+  if (x === null || x === undefined || !Number.isFinite(x)) return "–";
+  if (Math.abs(x) >= CRORE) return `₹${(x / CRORE).toFixed(x >= 1e9 ? 0 : 1)} cr`;
+  if (Math.abs(x) >= 1e5) return `₹${(x / 1e5).toFixed(1)} L`;
+  return rupees(x);
+}

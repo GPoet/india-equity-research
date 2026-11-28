@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { PeriodSwitch } from "@/components/PeriodSwitch";
 import { api, ApiError, type Mover, type Overview, type Period } from "@/lib/api";
 import { passes, type Filters } from "@/lib/filters";
-import { crore, pct, rupees, shares } from "@/lib/format";
+import { crore, inrShort, pct, rupees, shares } from "@/lib/format";
 
 const SHOWN = 10;
 
@@ -69,7 +69,7 @@ export function Volume({ volume, turnover }: { volume: number; turnover: number 
     <span className="row-num vol">
       {shares(volume)}
       <span className="vol-value">
-        {crore(turnover)}
+        {inrShort(turnover)}
         {turnover < THIN_TURNOVER && (
           <span className="thin" title="Under ₹1 crore traded: hard to buy or sell in size"> thin</span>
         )}

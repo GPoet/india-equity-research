@@ -90,7 +90,7 @@ def test_daily_score_ranks_and_sizes_positions() -> None:
         {"A": {"signal": "Undervalued", "red_flags": []}},
     )
     assert rows and all(0 <= r["p_gain"] <= 1 for r in rows)
-    ranks = [r["p_gain"] - 0.5 * r["p_crash"] for r in rows]
+    ranks = [r["p_gain"] for r in rows]
     assert ranks == sorted(ranks, reverse=True)
     a = next(r for r in rows if r["key"] == "A")
     assert a["name"] == "Alpha" and a["signal"] == "Undervalued"

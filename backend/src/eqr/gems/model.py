@@ -88,8 +88,10 @@ def fit(train: pd.DataFrame) -> GemModel:
 
 
 def rank_score(scored: pd.DataFrame) -> pd.Series:
-    """Rank candidates by gain odds, penalising crash odds (a crash costs more than a miss)."""
-    return scored["p_gain"] - 0.5 * scored["p_crash"]
+    """Rank candidates by their odds of clearing the bar. Chosen on 2024 (a validation year the
+    final test never sees) over crash-penalised variants: higher average after tax, at the cost
+    of somewhat more crashes. Crash odds are still shown beside every pick."""
+    return scored["p_gain"]
 
 
 def evaluate(model: GemModel, test: pd.DataFrame, top_n: int = TOP_N) -> dict[str, Any]:
