@@ -29,7 +29,7 @@ jobs:
       - name: One small request
         run: |
           cd "$RUNNER_TEMP"
-          "$HOME/.local/bin/grok" --no-auto-update --max-turns 1 --disable-web-search \
+          grok --no-auto-update --max-turns 1 --disable-web-search \
             --output-format json -p "Reply with the single word OK" > out.json
           python3 -c "import json; d=json.load(open('out.json')); print('reply:', d.get('text'), '| cost:', d.get('total_cost_usd'))"
       - name: Store the refreshed sign-in

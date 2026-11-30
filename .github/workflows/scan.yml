@@ -116,7 +116,7 @@ jobs:
           python3 scripts/grok_auth.py pull
           if [ -f "$HOME/.grok/auth.json" ]; then
             curl -fsSL https://x.ai/cli/install.sh | bash
-            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            echo "$HOME/.grok/bin" >> "$GITHUB_PATH"
             echo "ready=1" >> "$GITHUB_OUTPUT"
           fi
       - name: Score today's gems and run the paper book
