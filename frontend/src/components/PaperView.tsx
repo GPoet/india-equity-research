@@ -104,6 +104,19 @@ function Summary({ book, k }: { book: PaperBook; k: number }) {
         <span className="paper-big">{pct(s.median_gross, true)}</span>
         <span className="small muted">median trade before costs and tax (average {pct(s.avg_gross, true)}), held {Math.round(s.avg_held ?? 0)} trading days on average</span>
       </div>
+      {(() => {
+        const pats = book.closed.map((t) => t.pat).sort((a, b) => b - a);
+        const total = pats.reduce((a, b) => a + b, 0);
+        const top3 = pats.slice(0, 3).reduce((a, b) => a + b, 0);
+        if (pats.length < 6 || total <= 0) return null;
+        return (
+          <p className="small" style={{ gridColumn: "1 / -1" }}>
+            The three best trades made {rupees(top3 * k)} before set-off. Without them the book would show{" "}
+            <Signed x={total - top3}>{rupees((total - top3) * k)}</Signed>. A few big winners carry the result, so expect long dull or
+            losing stretches between them.
+          </p>
+        );
+      })()}
       <p className="small muted" style={{ gridColumn: "1 / -1" }}>
         Costs {rupees((s.costs ?? 0) * k)}. Tax {rupees((s.tax ?? 0) * k)}: 20% short-term capital gains plus 4% cess, with each financial
         year&apos;s losses set off against its gains
