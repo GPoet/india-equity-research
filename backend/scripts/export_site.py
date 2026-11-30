@@ -123,6 +123,7 @@ def main() -> int:
         write(out / "sector" / f"{key or 'none'}.json", {"sector_key": key, "picture": picture})
     write(out / "overview.json", svc.overview())
     write(out / "gems.json", svc.gems())
+    write(out / "paper.json", svc.paper())
     shown = latest or current
     write(
         out / "scan.json",

@@ -831,3 +831,74 @@ details summary {
     transition: none !important;
   }
 }
+
+/* Paper trades */
+.paper-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+
+.paper-bar .chips {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.paper-sums {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 1rem 1.5rem;
+  margin: 1.25rem 0 0.5rem;
+}
+
+.paper-sums > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.paper-big {
+  font-size: var(--step-1);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-h {
+  margin: 1.75rem 0 0.5rem;
+}
+
+.paper-calls {
+  list-style: none;
+  padding: 0;
+  margin: 0.5rem 0 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0.75rem;
+}
+
+.paper-calls li {
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-control);
+  padding: 0.6rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.gem-why {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.gem-detail td {
+  background: var(--surface);
+}
+
+.gem-detail ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+}

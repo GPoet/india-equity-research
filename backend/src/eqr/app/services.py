@@ -276,6 +276,11 @@ class LiveServices:
         data = _read_json(self.ctx.data_dir / "gems" / "latest.json")
         return data or {"rows": [], "missing": True}
 
+    def paper(self) -> dict[str, Any]:
+        """The gem agent's paper-trading book and its held-out backtest (scripts/gems_score.py)."""
+        data = _read_json(self.ctx.data_dir / "gems" / "paper.json")
+        return data or {"live": None, "backtest": None, "missing": True}
+
     def scan(self) -> dict[str, Any]:
         return self.scanner.status()
 

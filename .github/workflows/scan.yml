@@ -56,6 +56,8 @@ jobs:
   publish:
     needs: shard
     if: always()
+    permissions:
+      contents: write # pushes the paper-trading book to the paper-ledger branch
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -94,10 +96,62 @@ jobs:
           path: backend/data/gems
           key: gems-panel-none
           restore-keys: gems-panel-
-      - name: Score today's gems
+      - name: Restore the paper-trading book
+        continue-on-error: true
+        run: |
+          mkdir -p backend/data/gems
+          if git fetch --depth 1 origin paper-ledger 2>/dev/null; then
+            git show FETCH_HEAD:ledger.json > backend/data/gems/ledger.json
+          fi
+      - name: Install Grok and restore its sign-in
+        id: grok
+        continue-on-error: true # gems still score without X chatter
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESEARCH_KV_ID: ${{ secrets.RESEARCH_KV_ID }}
+          GROK_AUTH_SEED: ${{ secrets.GROK_AUTH_SEED }}
+        run: |
+          python3 scripts/grok_auth.py pull
+          if [ -f "$HOME/.grok/auth.json" ]; then
+            curl -fsSL https://x.ai/cli/install.sh | bash
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            echo "ready=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Score today's gems and run the paper book
         continue-on-error: true # the rest of the site still publishes
         working-directory: backend
+        env:
+          GROK_READS_PER_DAY: ${{ steps.grok.outputs.ready == '1' && vars.GROK_READS_PER_DAY || '0' }}
         run: uv run python scripts/gems_score.py
+      - name: Store Grok's refreshed sign-in
+        if: always() && steps.grok.outputs.ready == '1'
+        continue-on-error: true
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESEARCH_KV_ID: ${{ secrets.RESEARCH_KV_ID }}
+        run: python3 scripts/grok_auth.py push
+      - name: Save the paper-trading book
+        continue-on-error: true
+        run: |
+          [ -f backend/data/gems/ledger.json ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          dir="$RUNNER_TEMP/ledger"
+          if git fetch --depth 1 origin paper-ledger 2>/dev/null; then
+            git worktree add --detach "$dir" FETCH_HEAD
+          else
+            git worktree add --detach "$dir" HEAD
+            git -C "$dir" checkout --orphan paper-ledger-new
+            git -C "$dir" rm -rq .
+          fi
+          cp backend/data/gems/ledger.json "$dir/ledger.json"
+          git -C "$dir" add ledger.json
+          git -C "$dir" commit -qm "paper book: $(date -u +%F)" || exit 0
+          git -C "$dir" push origin HEAD:refs/heads/paper-ledger
       - name: Save gem price history
         if: always()
         continue-on-error: true

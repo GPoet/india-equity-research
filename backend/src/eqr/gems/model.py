@@ -37,7 +37,7 @@ class GemModel:
     meta: dict[str, Any]
 
     def score(self, X: pd.DataFrame) -> pd.DataFrame:
-        x = X[list(FEATURES)].to_numpy(dtype="float64")
+        x = X[list(self.features)].to_numpy(dtype="float64")
         return pd.DataFrame(
             {
                 "p_gain": self.gain.predict_proba(x)[:, 1],
@@ -45,6 +45,10 @@ class GemModel:
             },
             index=X.index,
         )
+
+    @property
+    def features(self) -> tuple[str, ...]:
+        return tuple(self.meta.get("features", FEATURES))
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,9 +73,9 @@ def _clf() -> HistGradientBoostingClassifier:
     )
 
 
-def fit(train: pd.DataFrame) -> GemModel:
+def fit(train: pd.DataFrame, features: tuple[str, ...] = FEATURES) -> GemModel:
     known = train[train["fwd_return"].notna()]
-    x = known[list(FEATURES)].to_numpy(dtype="float64")
+    x = known[list(features)].to_numpy(dtype="float64")
     gain = _clf().fit(x, (known["fwd_return"] >= GAIN_BAR).astype(int))
     crash = _clf().fit(x, (known["fwd_return"] <= CRASH_BAR).astype(int))
     return GemModel(
@@ -80,6 +84,7 @@ def fit(train: pd.DataFrame) -> GemModel:
         {
             "gain_bar": GAIN_BAR,
             "crash_bar": CRASH_BAR,
+            "features": list(features),
             "train_rows": len(known),
             "train_from": str(known["day"].min()),
             "train_to": str(known["day"].max()),

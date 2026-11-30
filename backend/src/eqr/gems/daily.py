@@ -6,16 +6,16 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from eqr.cache import Cache
-from eqr.gems.features import latest
 from eqr.gems.model import GemModel, rank_score
 from eqr.gems.panel import build_panel
+from eqr.gems.paper import CAPACITY_SHARE
 from eqr.nse_client import NseClient
 
 KEEP = 100  # gems carried to the site, so its filters still leave a full list
-CAPACITY_SHARE = 0.05  # an order above ~5% of a day's value traded moves the price
 
 
 def extend(
@@ -34,20 +34,31 @@ def extend(
     return df.drop_duplicates(["day", "key"], keep="last")
 
 
+def scored(model: GemModel, rows: pd.DataFrame) -> pd.DataFrame:
+    """Rows with the model's odds. Signals the model uses but the rows lack (filings were
+    unavailable) are left empty, which the model treats as unknown."""
+    out = rows.copy()
+    for col in model.features:
+        if col not in out:
+            out[col] = np.nan
+    out[["p_gain", "p_crash"]] = model.score(out)
+    out["rank"] = rank_score(out)
+    return out
+
+
 def score(
-    panel: pd.DataFrame,
-    factors: dict[tuple[str, date], float],
+    today: pd.DataFrame,
     model: GemModel,
     names: dict[str, dict[str, Any]],
     scan_rows: dict[str, dict[str, Any]],
+    extras: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Top gems on the panel's latest day. `names`: key -> {name, ticker, link};
-    `scan_rows`: key -> the daily scan's row (valuation and red flags)."""
-    today = latest(panel, factors)
+    """Top gems among one day's eligible rows. `names`: key -> {name, ticker, link};
+    `scan_rows`: key -> the daily scan's row (valuation and red flags); `extras`: key -> more
+    fields for the site (catalysts, earnings, X chatter)."""
     if today.empty:
         return []
-    today[["p_gain", "p_crash"]] = model.score(today)
-    today["rank"] = rank_score(today)
+    today = scored(model, today)
     top = today.sort_values("rank", ascending=False).head(KEEP)
     out = []
     for r in top.itertuples():
@@ -76,6 +87,48 @@ def score(
                 "circuits_60": float(r.circuits_60) if pd.notna(r.circuits_60) else None,
                 "signal": scan.get("signal"),
                 "red_flags": scan.get("red_flags", []),
+                **{
+                    c: (float(getattr(r, c)) if pd.notna(getattr(r, c)) else None)
+                    for c in ("insider_buy_90", "insider_sell_90", "promoter_buys_90", "orders_90")
+                    if hasattr(r, c)
+                },
+                **(extras or {}).get(key, {}),
             }
         )
     return out
+
+
+def _yoy(rows: dict[str, dict[str, Any]], end: str, field: str) -> float | None:
+    """Growth of `field` for the period ending `end` over the same period a year earlier.
+    None when either is missing, or the earlier one is not a positive base."""
+    d = date.fromisoformat(end)
+    try:
+        prior = d.replace(year=d.year - 1).isoformat()
+    except ValueError:  # 29 Feb
+        prior = (d - timedelta(days=365)).isoformat()
+    now, then = rows.get(end, {}).get(field), rows.get(prior, {}).get(field)
+    if now is None or then is None or then <= 0:
+        return None
+    return now / then - 1
+
+
+def earnings(financials: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Latest reported period's profit and revenue growth against a year earlier, and whether
+    profit growth sped up from the period before (from the scan's filings)."""
+    periods = (financials or {}).get("quarters") or []
+    rows = {p["period_end"]: p for p in periods if p.get("period_end")}
+    ends = sorted(rows)
+    if len(ends) < 2:
+        return None
+    last, prev = ends[-1], ends[-2]
+    p_now, p_prev = _yoy(rows, last, "profit"), _yoy(rows, prev, "profit")
+    r_now = _yoy(rows, last, "revenue")
+    if p_now is None and r_now is None:
+        return None
+    return {
+        "period_end": last,
+        "profit_yoy": p_now,
+        "profit_yoy_before": p_prev,
+        "revenue_yoy": r_now,
+        "accelerating": p_now is not None and p_prev is not None and p_now > p_prev and p_now > 0,
+    }

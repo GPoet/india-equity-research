@@ -65,6 +65,9 @@ class FakeServices:
     def gems(self):
         return {"rows": [], "missing": True}
 
+    def paper(self):
+        return {"live": None, "backtest": None, "missing": True}
+
     def scan(self):
         return {"running": False, "progress": {}, "latest": None}
 

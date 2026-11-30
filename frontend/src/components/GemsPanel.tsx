@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import { Volume } from "@/components/MarketOverview";
 import { api, ApiError, type Gem, type Gems } from "@/lib/api";
@@ -37,6 +37,86 @@ function StockCell({ g }: { g: Gem }) {
   );
 }
 
+function Why({ g }: { g: Gem }) {
+  const chips: { text: string; tone: string; title?: string }[] = [];
+  if ((g.orders_90 ?? 0) > 0) chips.push({ text: `${g.orders_90} order win${g.orders_90 === 1 ? "" : "s"}`, tone: "good" });
+  if ((g.promoter_buys_90 ?? 0) > 0) chips.push({ text: "Promoter buying", tone: "good" });
+  if ((g.insider_sell_90 ?? 0) > 0.05) chips.push({ text: "Insiders selling", tone: "bad" });
+  const e = g.earnings;
+  if (e?.profit_yoy !== null && e?.profit_yoy !== undefined)
+    chips.push({
+      text: `Profit ${pct(e.profit_yoy, true, 0)}${e.accelerating ? ", speeding up" : ""}`,
+      tone: e.profit_yoy > 0 ? (e.accelerating ? "good" : "mid") : "bad",
+      title: `Period to ${e.period_end} against a year earlier`,
+    });
+  if (g.chatter) chips.push({ text: `X: ${g.chatter.sentiment}`, tone: g.chatter.sentiment === "bullish" ? "good" : g.chatter.sentiment === "bearish" ? "bad" : "plain" });
+  if (chips.length === 0) return <span className="muted small">–</span>;
+  return (
+    <span className="gem-why">
+      {chips.map((c) => (
+        <span key={c.text} className={`tag ${c.tone}`} title={c.title}>{c.text}</span>
+      ))}
+    </span>
+  );
+}
+
+function hasDetail(g: Gem): boolean {
+  return Boolean(g.catalysts?.length || g.chatter);
+}
+
+function Detail({ g }: { g: Gem }) {
+  return (
+    <div className="small">
+      {g.catalysts && g.catalysts.length > 0 && (
+        <>
+          <strong>Filings in the last 90 days</strong>
+          <ul>
+            {g.catalysts.map((c, i) => (
+              <li key={i}>
+                {c.filed}:{" "}
+                {c.kind === "order"
+                  ? "order or contract win"
+                  : `${c.promoter ? "promoter" : "insider"} ${c.kind === "insider_buy" ? "bought" : "sold"} ${inrShort(c.value)} in the market`}
+                {c.text && <span className="muted"> ({c.text.slice(0, 140)})</span>}
+                {c.url && (
+                  <>
+                    {" "}
+                    <a href={c.url} target="_blank" rel="noreferrer noopener">filing</a>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {g.chatter && (
+        <div style={{ marginTop: "0.6rem" }}>
+          <strong>On X (read by Grok on {g.chatter.as_of}, about {g.chatter.mentions_14d} posts in 14 days)</strong>
+          <p style={{ margin: "0.25rem 0" }}>{g.chatter.summary}</p>
+          {g.chatter.posts.length > 0 && (
+            <ul>
+              {g.chatter.posts.map((p) => (
+                <li key={p.url}>
+                  <a href={p.url} target="_blank" rel="noreferrer noopener">{p.handle}</a>
+                  {p.followers ? <span className="muted"> ({p.followers.toLocaleString("en-IN")} followers)</span> : null}: {p.gist}
+                </li>
+              ))}
+            </ul>
+          )}
+          {g.chatter.pump_signals.length > 0 && (
+            <>
+              <p style={{ margin: "0.4rem 0 0" }}>Promotion check:</p>
+              <ul>
+                {g.chatter.pump_signals.map((x) => <li key={x}>{x}</li>)}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TestNote({ data }: { data: Gems }) {
   const t = data.test;
   if (!t?.picks || !t.everything) return null;
@@ -65,6 +145,7 @@ export function GemsPanel({ filters }: { filters: Filters }) {
   const [data, setData] = useState<Gems | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -112,11 +193,13 @@ export function GemsPanel({ filters }: { filters: Filters }) {
                     <th className="num" title="Volume over the last week against the last three months">Volume surge</th>
                     <th className="num" title="About 5% of a day's value traded: above this your own order moves the price">Position up to</th>
                     <th>Valuation</th>
+                    <th title="Filings in the last 90 days, latest results, and X chatter for the top names">Why</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((g, i) => (
-                    <tr key={g.key}>
+                    <Fragment key={g.key}>
+                    <tr>
                       <td className="num muted">{i + 1}</td>
                       <td><StockCell g={g} /></td>
                       <td className="num">{rupees(g.price)}</td>
@@ -131,7 +214,22 @@ export function GemsPanel({ filters }: { filters: Filters }) {
                         <span className={`tag ${signalTone(g.signal)}`}>{g.signal ?? "Not scanned"}</span>
                         {g.red_flags.length > 0 && <div className="stock-name" title={g.red_flags.join("; ")}>red flags</div>}
                       </td>
+                      <td>
+                        <Why g={g} />
+                        {hasDetail(g) && (
+                          <button className="link small" aria-expanded={open === g.key} onClick={() => setOpen(open === g.key ? null : g.key)}>
+                            {open === g.key ? "hide" : "details"}
+                          </button>
+                        )}
+                      </td>
                     </tr>
+                    {open === g.key && (
+                      <tr className="gem-detail">
+                        <td />
+                        <td colSpan={11}><Detail g={g} /></td>
+                      </tr>
+                    )}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>

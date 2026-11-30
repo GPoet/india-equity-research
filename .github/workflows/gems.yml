@@ -49,10 +49,16 @@ jobs:
   fit:
     needs: chunk
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      - name: Restore the saved filing events and download cache
+        uses: actions/cache/restore@v4
+        with:
+          path: backend/data/gems
+          key: gems-panel-none
+          restore-keys: gems-panel-
       - uses: actions/download-artifact@v4
         with:
           pattern: panel-*
@@ -70,6 +76,7 @@ jobs:
           name: gems-result
           path: |
             backend/data/gems/eval.json
+            backend/data/gems/paper_backtest.json
             backend/config/gem_model.json
             ${{ runner.temp }}/gems-fit.txt
       - name: Save price history for daily scoring

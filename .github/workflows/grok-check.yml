@@ -1,0 +1,42 @@
+name: grok-check
+# Checks that the Grok bot's stored sign-in works on a fresh GitHub machine: restores it, makes
+# one small request (no X search), and stores the refreshed sign-in back.
+on:
+  workflow_dispatch:
+concurrency:
+  group: scan # shares the sign-in with the daily scan, so never run alongside it
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore the sign-in
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESEARCH_KV_ID: ${{ secrets.RESEARCH_KV_ID }}
+          GROK_AUTH_SEED: ${{ secrets.GROK_AUTH_SEED }}
+        run: |
+          python3 scripts/grok_auth.py pull
+          test -f "$HOME/.grok/auth.json"
+      - name: Install Grok
+        run: curl -fsSL https://x.ai/cli/install.sh | bash
+      - name: One small request
+        run: |
+          cd "$RUNNER_TEMP"
+          "$HOME/.local/bin/grok" --no-auto-update --max-turns 1 --disable-web-search \
+            --output-format json -p "Reply with the single word OK" > out.json
+          python3 -c "import json; d=json.load(open('out.json')); print('reply:', d.get('text'), '| cost:', d.get('total_cost_usd'))"
+      - name: Store the refreshed sign-in
+        if: always()
+        working-directory: backend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESEARCH_KV_ID: ${{ secrets.RESEARCH_KV_ID }}
+        run: python3 scripts/grok_auth.py push

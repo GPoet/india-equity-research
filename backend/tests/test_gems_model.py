@@ -79,12 +79,12 @@ def test_fit_and_evaluate_run_end_to_end() -> None:
 
 def test_daily_score_ranks_and_sizes_positions() -> None:
     from eqr.gems.daily import CAPACITY_SHARE, score
+    from eqr.gems.features import latest
 
     df, _ = panel(700, keys=tuple("ABCDEFGHIJ"))
     model = fit(build(df, {}))
     rows = score(
-        df,
-        {},
+        latest(df, {}),
         model,
         {"A": {"name": "Alpha", "ticker": "A"}},
         {"A": {"signal": "Undervalued", "red_flags": []}},

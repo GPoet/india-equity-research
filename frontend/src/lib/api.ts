@@ -274,6 +274,36 @@ export type Gem = {
   circuits_60: number | null;
   signal: string | null;
   red_flags: string[];
+  insider_buy_90?: number | null;
+  insider_sell_90?: number | null;
+  promoter_buys_90?: number | null;
+  orders_90?: number | null;
+  catalysts?: GemCatalyst[] | null;
+  earnings?: Earnings | null;
+  chatter?: Chatter | null;
+};
+export type GemCatalyst = {
+  kind: "insider_buy" | "insider_sell" | "order";
+  filed: string;
+  value: number | null;
+  promoter: boolean;
+  text: string;
+  url: string | null;
+};
+export type Earnings = {
+  period_end: string;
+  profit_yoy: number | null;
+  profit_yoy_before: number | null;
+  revenue_yoy: number | null;
+  accelerating: boolean;
+};
+export type Chatter = {
+  as_of: string;
+  sentiment: "bullish" | "bearish" | "neutral" | "mixed" | "none";
+  mentions_14d: number;
+  summary: string;
+  posts: { url: string; handle: string; followers?: number | null; gist: string }[];
+  pump_signals: string[];
 };
 type GemStats = { n: number; hit_rate: number; crash_rate: number; mean_after_tax: number; median_after_tax: number };
 export type Gems = {
@@ -290,7 +320,95 @@ export type Gems = {
     liquid_everything?: GemStats;
     months_picks_hit_20pct_after_tax?: number;
   };
+  recipe?: string;
+  catalysts_from?: string | null;
+  validation?: Record<string, { picks: GemStats; everything: GemStats }> | null;
+  chatter_limit_hit?: string | null;
   rows: Gem[];
+};
+
+export type PaperRules = {
+  name: string;
+  picks_per_day: number;
+  max_open: number;
+  target: number | null;
+  trail: number | null;
+  stop: number | null;
+  max_days: number;
+};
+type Named = { key: string; ticker: string; name: string; link: string | null };
+type Money = { pnl: number; costs: number; tax: number; pat: number };
+export type PaperTrade = Named &
+  Money & {
+    buy_signal: string;
+    buy_day: string;
+    buy_price: number;
+    sell_signal: string;
+    sell_day: string;
+    sell_price: number;
+    reason: string;
+    held: number;
+    gross: number;
+    p_gain: number;
+    p_crash: number;
+    turnover: number;
+  };
+export type PaperPosition = Named &
+  Money & {
+    buy_signal: string;
+    buy_day: string;
+    buy_price: number;
+    last_price: number;
+    last_day: string;
+    held: number;
+    gross: number;
+    p_gain: number;
+    p_crash: number;
+    turnover: number;
+    sell_call: string | null;
+    sell_signal: string | null;
+  };
+export type PaperSummary = {
+  trades: number;
+  won?: number;
+  reached_target?: number;
+  crashed?: number;
+  avg_gross?: number;
+  median_gross?: number;
+  avg_held?: number;
+  gross_pnl?: number;
+  costs?: number;
+  tax?: number;
+  pat?: number;
+  capital?: number;
+  return_on_capital?: number;
+  from?: string;
+  to?: string;
+  tax_by_fy?: Record<string, number>;
+};
+export type PaperBook = {
+  rules: PaperRules;
+  rules_text: string;
+  position: number;
+  started: string | null;
+  last_day: string | null;
+  open: PaperPosition[];
+  buy_calls: (Named & { signal_day: string; p_gain: number; p_crash: number; turnover: number })[];
+  closed: PaperTrade[];
+  missed: number;
+  summary: PaperSummary;
+};
+export type Paper = {
+  missing?: boolean;
+  live: PaperBook | null;
+  backtest:
+    | (PaperBook & {
+        tested_from: string;
+        model_fitted_to: string;
+        recipe: string;
+        rule_choice: { rules: string; trades: number; pat: number | null; return_on_capital: number | null }[];
+      })
+    | null;
 };
 
 export type HorizonForecast = {
@@ -439,6 +557,7 @@ const staticApi = {
   sectors: () => call<{ as_of: string; sectors: SectorStat[] }>("/data/sectors.json"),
   overview: () => call<Overview>("/data/overview.json"),
   gems: () => call<Gems>("/data/gems.json"),
+  paper: () => call<Paper>("/data/paper.json"),
   scan: () => call<ScanStatus>("/data/scan.json"),
   forecast: async (s: string) => (await staticCompany(s)).forecast,
   sentiment: async (): Promise<SentimentState> => ({ status: "disabled", error: "X sentiment is not set up on the hosted site" }),
@@ -455,6 +574,7 @@ export const api = {
   sectors: () => call<{ as_of: string; sectors: SectorStat[] }>(`/api/sectors`),
   overview: () => call<Overview>(`/api/overview`),
   gems: () => call<Gems>(`/api/gems`),
+  paper: () => call<Paper>(`/api/paper`),
   scan: () => call<ScanStatus>(`/api/scan`),
   startScan: () => call<ScanStatus>(`/api/scan`, { method: "POST", headers: { "X-Equity-Desk": "1" } }),
   forecast: (s: string) => call<Forecast>(`/api/company/${encodeURIComponent(s)}/forecast`),

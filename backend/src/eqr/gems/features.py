@@ -10,6 +10,8 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+from eqr.gems.catalysts import features as catalyst_features
+
 QUARTER = 63  # trading days
 SAMPLE_EVERY = 21  # one observation a month per stock
 MIN_TURNOVER = 1e6  # Rs 10 lakh a day on average
@@ -142,14 +144,49 @@ def _eligible(rows: pd.DataFrame) -> pd.DataFrame:
     ]
 
 
-def build(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> pd.DataFrame:
+def with_catalysts(
+    rows: pd.DataFrame, events: pd.DataFrame | None, covered: tuple[date, date] | None
+) -> pd.DataFrame:
+    """Add the filing-based catalyst signals (empty where filings are not covered)."""
+    if events is None:
+        return rows
+    return pd.concat([rows, catalyst_features(rows, events, covered)], axis=1)
+
+
+def build(
+    df: pd.DataFrame,
+    factors: dict[tuple[str, date], float],
+    events: pd.DataFrame | None = None,
+    covered: tuple[date, date] | None = None,
+    full: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """One row per (stock, sample date) with signals and, where known, the next-quarter outcome."""
-    full = signals(df, factors)
+    full = signals(df, factors) if full is None else full
     days = np.sort(full["day"].unique())
-    return _eligible(full[full["day"].isin(set(days[::SAMPLE_EVERY]))])
+    rows = _eligible(full[full["day"].isin(set(days[::SAMPLE_EVERY]))])
+    return with_catalysts(rows, events, covered)
 
 
-def latest(df: pd.DataFrame, factors: dict[tuple[str, date], float]) -> pd.DataFrame:
+def daily(
+    full: pd.DataFrame,
+    start: date,
+    end: date | None = None,
+    events: pd.DataFrame | None = None,
+    covered: tuple[date, date] | None = None,
+) -> pd.DataFrame:
+    """Every eligible (stock, day) from start to end, from signals() output (for simulations)."""
+    sel = full["day"] >= start
+    if end is not None:
+        sel &= full["day"] < end
+    return with_catalysts(_eligible(full[sel]), events, covered)
+
+
+def latest(
+    df: pd.DataFrame,
+    factors: dict[tuple[str, date], float],
+    events: pd.DataFrame | None = None,
+    covered: tuple[date, date] | None = None,
+) -> pd.DataFrame:
     """Signals for every eligible stock on the most recent day (for daily scoring)."""
     full = signals(df, factors)
-    return _eligible(full[full["day"] == full["day"].max()])
+    return with_catalysts(_eligible(full[full["day"] == full["day"].max()]), events, covered)
