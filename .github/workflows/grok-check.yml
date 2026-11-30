@@ -3,6 +3,11 @@ name: grok-check
 # one small request (no X search), and stores the refreshed sign-in back.
 on:
   workflow_dispatch:
+    inputs:
+      force_refresh:
+        description: Expire the access token first, to test that a refreshed sign-in is stored
+        type: boolean
+        default: false
 concurrency:
   group: scan # shares the sign-in with the daily scan, so never run alongside it
   cancel-in-progress: false
@@ -24,6 +29,7 @@ jobs:
         run: |
           python3 scripts/grok_auth.py pull
           test -f "$HOME/.grok/auth.json"
+          if [ "${{ inputs.force_refresh }}" = "true" ]; then python3 scripts/grok_auth.py expire; fi
       - name: Install Grok
         run: curl -fsSL https://x.ai/cli/install.sh | bash
       - name: One small request

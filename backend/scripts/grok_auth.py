@@ -5,7 +5,8 @@ use), and the old one stops working. So the bot's sign-in lives in the site's Cl
 (key "bot-grok-auth", which the site's functions never read): each run pulls it, uses it, and
 pushes the refreshed copy back. The first run seeds it from the GROK_AUTH_SEED secret.
 
-Usage: python scripts/grok_auth.py pull|push
+Usage: python scripts/grok_auth.py pull|push|expire
+("expire" marks the access token as expired, so the next request must refresh: a test.)
 Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, RESEARCH_KV_ID, optional GROK_AUTH_SEED.
 Never prints the credential.
 """
@@ -71,7 +72,9 @@ def pull() -> int:
     AUTH.parent.mkdir(parents=True, exist_ok=True)
     AUTH.write_bytes(blob)
     AUTH.chmod(0o600)
-    MARK.write_text(hashlib.sha256(blob).hexdigest())
+    # A copy from the seed is not in KV yet: leave no mark, so push stores it.
+    if source == "KV":
+        MARK.write_text(hashlib.sha256(blob).hexdigest())
     print(f"Grok sign-in restored from {source}")
     return 0
 
@@ -92,5 +95,15 @@ def push() -> int:
     return 0
 
 
+def expire() -> int:
+    data = json.loads(AUTH.read_bytes())
+    for v in data.values():
+        if isinstance(v, dict) and "expires_at" in v:
+            v["expires_at"] = "2000-01-01T00:00:00.000000Z"
+    AUTH.write_text(json.dumps(data))
+    print("Access token marked expired")
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit({"pull": pull, "push": push}[sys.argv[1]]())
+    sys.exit({"pull": pull, "push": push, "expire": expire}[sys.argv[1]]())
