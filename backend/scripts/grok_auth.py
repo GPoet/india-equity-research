@@ -64,6 +64,11 @@ def pull() -> int:
     blob = _call("GET")
     source = "KV"
     if blob is None or not _valid(blob):
+        print(
+            "KV: no stored sign-in"
+            if blob is None
+            else f"KV: stored value unreadable ({len(blob)} bytes)"
+        )
         seed = os.environ.get("GROK_AUTH_SEED", "").encode()
         if not _valid(seed):
             print("No Grok sign-in stored and no seed: X chatter will be skipped")
