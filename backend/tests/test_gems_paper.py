@@ -284,3 +284,12 @@ def test_failed_window_is_not_saved_as_quiet(tmp_path, monkeypatch):
     with pytest.raises(catalysts.IncompleteFetch):
         catalysts.update(tmp_path / "e.pkl.xz", Flaky(), date(2021, 2, 1))
     assert not (tmp_path / "e.pkl.xz").exists()
+
+
+def test_grok_final_result_skips_status_lines():
+    from eqr.gems.chatter import final_result
+
+    out = '{"type":"status","message":"Auth ok"}\n\n{"text":"{\\"sentiment\\":\\"none\\"}","total_cost_usd":1.1}\n'
+    assert final_result(out)["total_cost_usd"] == 1.1
+    with pytest.raises(RuntimeError):
+        final_result('{"type":"status"}')

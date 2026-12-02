@@ -15,6 +15,7 @@ import json
 import logging
 import sys
 import time
+from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -217,6 +218,10 @@ def main() -> int:
         else Rules("target, stop, quarter")
     )
     book = book or new_book(rules)
+    if not book["closed"] and book["rules"] != asdict(rules):
+        # Nothing has been sold yet: switch to the rule the latest validation chose. After the
+        # first sale the book keeps its rule, so its record stays one strategy.
+        book = {**book, "rules": asdict(rules)}
     book = run_book(book, full, rows, model, red)
     (GEMS / "ledger.json").write_text(json.dumps(book, default=str))
     backtest = read_json(GEMS / "paper_backtest.json", None)

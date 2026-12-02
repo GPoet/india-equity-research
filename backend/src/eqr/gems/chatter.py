@@ -71,6 +71,30 @@ def prompt(name: str, ticker: str, exchange: str, series: str) -> str:
     )
 
 
+def final_result(stdout: str) -> dict[str, Any]:
+    """The result object from `grok --output-format json`. Newer versions print other JSON
+    lines (status events) before it, so take the last object that carries the reply text."""
+    dec = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    i = 0
+    while i < len(stdout):
+        if stdout[i] != "{":
+            i += 1
+            continue
+        try:
+            obj, end = dec.raw_decode(stdout, i)
+        except ValueError:
+            i += 1
+            continue
+        if isinstance(obj, dict):
+            found.append(obj)
+        i = end
+    with_text = [o for o in found if isinstance(o.get("text"), str)]
+    if not with_text:
+        raise RuntimeError(f"Grok printed no result: {stdout[:200]!r}")
+    return with_text[-1]
+
+
 def lookup(binary: str, name: str, ticker: str, exchange: str, series: str) -> dict[str, Any]:
     """One Grok read. Raises LimitReached when the plan allowance is used up."""
     with tempfile.TemporaryDirectory() as work:
@@ -101,7 +125,7 @@ def lookup(binary: str, name: str, ticker: str, exchange: str, series: str) -> d
         if any(w in blob for w in LIMIT_WORDS):
             raise LimitReached(run.stderr.strip()[:300])
         raise RuntimeError(f"grok exited {run.returncode}: {run.stderr.strip()[:300]}")
-    out = json.loads(run.stdout)
+    out = final_result(run.stdout)
     text = (out.get("text") or "").strip()
     if any(w in text.lower()[:300] for w in LIMIT_WORDS) and "{" not in text:
         raise LimitReached(text[:300])
