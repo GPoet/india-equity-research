@@ -6,86 +6,118 @@ import pytest
 
 from eqr.gems.catalysts import Event, features, parse_insider, parse_orders, recent, to_frame
 from eqr.gems.daily import earnings
-from eqr.gems.model import COSTS, TAX
-from eqr.gems.paper import Rules, money, new_book, step, summary, view
+from eqr.gems.model import COSTS, GAIN_BAR, TAX
+from eqr.gems.paper import (
+    CAPITAL,
+    Rules,
+    adopt,
+    equity,
+    money,
+    new_book,
+    quarters,
+    step,
+    summary,
+    view,
+)
 
-D = [date(2025, 1, 1) + timedelta(days=i) for i in range(120)]
+D = [date(2025, 1, 1) + timedelta(days=i) for i in range(400)]
+LIQUID = 1e9  # trades so much that capacity never limits a position
 
 
-def px(**closes: float) -> dict[str, tuple[float, float]]:
-    return {k: (v, float(np.log(v))) for k, v in closes.items()}
+def px(**closes: float) -> dict[str, tuple[float, float, float, float]]:
+    return {k: (v, float(np.log(v)), 1000.0, 0.01) for k, v in closes.items()}
 
 
-def call(key: str, p: float = 0.5) -> dict:
-    return {"key": key, "p_gain": p, "p_crash": 0.1, "turnover": 5e7}
+def call(key: str, p: float = 0.6, turnover: float = LIQUID) -> dict:
+    return {"key": key, "p_gain": p, "p_crash": 0.1, "turnover": turnover}
 
 
-def test_call_fills_at_next_close_and_target_sells_a_day_later():
-    rules = Rules("t", picks_per_day=1, max_open=5, target=0.25, stop=-0.2, max_days=63)
-    b = step(new_book(rules), D[0], px(A=100), [call("A")])
+def rules(**kw) -> Rules:
+    return Rules("t", **{"min_odds": 0.5, "sizing": "equal", **kw})
+
+
+def test_call_fills_at_next_close_with_cash_and_target_sells_a_day_later():
+    b = step(new_book(rules(target=0.25)), D[0], px(A=100), [call("A")])
     assert b["pending_buy"][0]["key"] == "A" and not b["open"]  # known only after the close
     b = step(b, D[1], px(A=102), [])
-    assert b["open"][0]["price"] == 102 and b["open"][0]["day"] == D[1].isoformat()
-    b = step(b, D[2], px(A=130), [])  # +27.5%: the call to sell is made at this close
+    pos = b["open"][0]
+    assert pos["price"] == 102 and pos["cost"] == pytest.approx(CAPITAL / 5)
+    assert b["cash"] == pytest.approx(CAPITAL * 4 / 5)
+    b = step(b, D[2], px(A=130), [])
     assert b["pending_sell"][0]["reason"] == "target reached"
     b = step(b, D[3], px(A=128), [])
     t = b["closed"][0]
-    assert (t["buy_price"], t["sell_price"], t["sell_day"]) == (102, 128, D[3].isoformat())
-    assert t["gross"] == pytest.approx(128 / 102 - 1)
-    assert not b["open"] and not b["pending_sell"]
+    assert (t["buy_price"], t["sell_price"], t["size"]) == (102, 128, pytest.approx(CAPITAL / 5))
+    gross = 128 / 102 - 1
+    assert b["cash"] == pytest.approx(CAPITAL + CAPITAL / 5 * (gross - COSTS))
+    assert equity(b) == pytest.approx(b["cash"])
+
+
+def test_at_most_five_positions_one_new_buy_a_day_and_only_strong_calls():
+    b = new_book(rules())
+    names = [f"S{i}" for i in range(8)]
+    for i in range(10):
+        b = step(b, D[i], px(**{n: 10 for n in names}), [call(n) for n in names])
+    assert len(b["open"]) == 5  # one a day, then full
+    assert all(len(x) <= 1 for x in [b["pending_buy"]])
+    weak = step(new_book(rules()), D[0], px(A=10), [call("A", p=0.49)])
+    assert weak["pending_buy"] == []  # below the odds bar: stays in cash
+
+
+def test_conviction_sizing_is_bigger_for_stronger_calls_and_capped_by_liquidity():
+    r = Rules("t", min_odds=0.4, sizing="conviction", max_weight=0.35)
+    assert r.weight(0.4) == pytest.approx(0.2) and r.weight(0.6) == pytest.approx(0.3)
+    assert r.weight(0.9) == pytest.approx(0.35)
+    b = step(new_book(r), D[0], px(A=10), [call("A", p=0.9, turnover=2_000_000)])
+    b = step(b, D[1], px(A=10), [])
+    assert b["open"][0]["cost"] == pytest.approx(100_000)  # 5% of Rs 20 lakh a day
+
+
+def test_too_thin_to_fill_a_minimum_ticket_is_never_called():
+    b = step(new_book(rules()), D[0], px(A=10), [call("A", turnover=500_000)])
+    assert b["pending_buy"] == []
 
 
 def test_stop_loss_and_time_exit():
-    rules = Rules("t", picks_per_day=2, max_open=5, target=None, stop=-0.2, max_days=3)
-    b = step(new_book(rules), D[0], px(A=100, B=100), [call("A"), call("B")])
-    b = step(b, D[1], px(A=100, B=100), [])
-    b = step(b, D[2], px(A=79, B=101), [])
+    b = step(new_book(rules(target=None, max_days=3)), D[0], px(A=100), [call("A")])
+    b = step(b, D[1], px(A=100, B=100), [call("B")])
+    b = step(b, D[2], px(A=79, B=100), [])
     assert [s["reason"] for s in b["pending_sell"]] == ["stop loss"]
     b = step(b, D[3], px(A=78, B=101), [])
-    b = step(b, D[4], px(B=103), [])  # B held 3 trading days
+    b = step(b, D[4], px(B=103), [])
+    b = step(b, D[5], px(B=103), [])
     assert b["pending_sell"][0] == {
         "key": "B",
-        "signal_day": D[4].isoformat(),
+        "signal_day": D[5].isoformat(),
         "reason": "a quarter is up",
     }
 
 
 def test_untraded_stock_is_not_bought_and_sale_waits_for_a_trade():
-    rules = Rules("t", picks_per_day=1, max_open=5, target=0.1, max_days=63)
-    b = step(new_book(rules), D[0], px(A=100), [call("A")])
-    b = step(b, D[1], px(), [])  # A did not trade: no fill
+    b = step(new_book(rules(target=0.1)), D[0], px(A=100), [call("A")])
+    b = step(b, D[1], px(), [])
     assert not b["open"] and b["missed"] == 1
     b = step(b, D[2], px(A=100), [call("A")])
     b = step(b, D[3], px(A=100), [])
     b = step(b, D[4], px(A=120), [])
-    b = step(b, D[5], px(), [])  # sale pending until A trades
+    b = step(b, D[5], px(), [])
     assert b["pending_sell"] and not b["closed"]
     b = step(b, D[6], px(A=118), [])
     assert b["closed"][0]["sell_price"] == 118
 
 
 def test_trailing_rule_rides_past_target_and_sells_on_the_fall():
-    rules = Rules("t", picks_per_day=1, max_open=5, target=0.25, trail=0.1, max_days=63)
-    b = step(new_book(rules), D[0], px(A=100), [call("A")])
+    b = step(new_book(rules(target=0.25, trail=0.1)), D[0], px(A=100), [call("A")])
     b = step(b, D[1], px(A=100), [])
-    for i, p in enumerate([130, 150, 140], start=2):  # 140 is 6.7% off the 150 peak: hold
+    for i, p in enumerate([130, 150, 140], start=2):
         b = step(b, D[i], px(A=p), [])
     assert not b["pending_sell"]
-    b = step(b, D[5], px(A=134), [])  # 10.7% off the peak
+    b = step(b, D[5], px(A=134), [])
     assert b["pending_sell"][0]["reason"] == "fell back from the peak"
-
-
-def test_open_slots_and_no_double_buys():
-    rules = Rules("t", picks_per_day=3, max_open=2)
-    b = step(new_book(rules), D[0], px(A=1, B=1, C=1), [call("A"), call("B"), call("C")])
-    assert [c["key"] for c in b["pending_buy"]] == ["A", "B"]
-    b = step(b, D[1], px(A=1, B=1, C=1), [call("A"), call("C")])
-    assert len(b["open"]) == 2 and b["pending_buy"] == []
 
 
 def test_money_taxes_only_profit_after_costs():
     win = money(0.30, 100_000)
-    assert win["costs"] == pytest.approx(100_000 * COSTS)
     assert win["tax"] == pytest.approx(TAX * (30_000 - 100_000 * COSTS))
     assert win["pat"] == pytest.approx((30_000 - 1_500) * (1 - TAX))
     loss = money(-0.10, 100_000)
@@ -93,31 +125,72 @@ def test_money_taxes_only_profit_after_costs():
 
 
 def test_summary_sets_losses_off_within_a_financial_year():
-    rules = Rules("t", max_open=10)
-    trades = [
-        {"gross": 0.30, "buy_day": "2025-04-02", "sell_day": "2025-06-01", "held": 40},
-        {"gross": -0.20, "buy_day": "2025-05-02", "sell_day": "2025-07-01", "held": 40},
-        {"gross": 0.10, "buy_day": "2026-01-02", "sell_day": "2026-04-02", "held": 60},  # next FY
+    b = new_book(rules())
+    b["closed"] = [
+        {
+            "gross": 0.30,
+            "size": 100_000,
+            "buy_day": "2025-04-02",
+            "sell_day": "2025-06-01",
+            "held": 40,
+        },
+        {
+            "gross": -0.20,
+            "size": 100_000,
+            "buy_day": "2025-05-02",
+            "sell_day": "2025-07-01",
+            "held": 40,
+        },
+        {
+            "gross": 0.10,
+            "size": 200_000,
+            "buy_day": "2026-01-02",
+            "sell_day": "2026-04-02",
+            "held": 60,
+        },
     ]
-    s = summary(trades, rules)
+    s = summary(b)
     fy26 = (30_000 - 1_500) + (-20_000 - 1_500)
-    fy27 = 10_000 - 1_500
-    assert s["tax"] == pytest.approx(TAX * fy26 + TAX * fy27)
+    fy27 = 20_000 - 3_000
     assert s["tax_by_fy"] == pytest.approx({"FY26": TAX * fy26, "FY27": TAX * fy27})
     assert s["pat"] == pytest.approx(fy26 + fy27 - s["tax"])
-    assert s["return_on_capital"] == pytest.approx(s["pat"] / 1_000_000)
 
 
-def test_view_marks_open_positions_and_names_them():
-    rules = Rules("t", picks_per_day=1)
-    b = step(new_book(rules), D[0], px(A=100), [call("A")])
+def test_quarters_measure_portfolio_growth_against_the_bar():
+    curve = [[D[i].isoformat(), 2_000_000 * (1 + 0.005 * i)] for i in range(0, 200)]
+    qs = quarters(curve, 2_000_000)
+    assert [q["quarter"] for q in qs] == ["2025 Q1", "2025 Q2", "2025 Q3"]
+    assert qs[0]["growth"] == pytest.approx(curve[89][1] / 2_000_000 - 1)
+    assert qs[0]["met"] == (qs[0]["growth"] >= GAIN_BAR)
+    assert qs[2]["partial"]
+
+
+def test_view_marks_open_positions_with_size_volume_and_day_move():
+    b = step(new_book(rules()), D[0], px(A=100), [call("A")])
     b = step(b, D[1], px(A=100), [])
-    b = step(b, D[2], px(A=110), [])
+    b = step(b, D[2], {"A": (110.0, float(np.log(110)), 5000.0, 0.10)}, [])
     v = view(b, {"A": {"name": "Alpha Ltd", "ticker": "ALPHA"}})
     o = v["open"][0]
-    assert (o["name"], o["ticker"], o["last_price"]) == ("Alpha Ltd", "ALPHA", 110)
-    assert o["gross"] == pytest.approx(0.10)
-    assert "Buy the top 1" in v["rules_text"]
+    assert (o["name"], o["last_price"], o["volume"], o["change"]) == (
+        "Alpha Ltd",
+        110,
+        5000.0,
+        0.10,
+    )
+    assert o["size"] == pytest.approx(CAPITAL / 5) and o["value"] == pytest.approx(
+        CAPITAL / 5 * 1.1
+    )
+    assert v["summary"]["equity"] == pytest.approx(CAPITAL + CAPITAL / 5 * 0.1)
+    assert "At most 5 positions" in v["rules_text"]
+
+
+def test_adopt_replaces_old_books_and_keeps_a_trading_record():
+    old = {"rules": {}, "open": [], "closed": []}
+    assert adopt(old, rules())["kind"] == "portfolio"
+    b = new_book(rules(min_odds=0.6))
+    assert adopt(b, rules())["rules"]["min_odds"] == 0.5  # nothing sold: takes the new rule
+    b["closed"] = [{"gross": 0.1}]
+    assert adopt(b, rules())["rules"]["min_odds"] == 0.6  # has a record: keeps its rule
 
 
 def test_parse_insider_keeps_insider_market_trades_only():
@@ -239,12 +312,11 @@ def test_simulate_from_frames_skips_thin_stocks():
     from eqr.gems.paper import MIN_TURNOVER, simulate
 
     days = D[:5]
+    closes = [(100, 50), (100, 50), (130, 50), (131, 50), (131, 50)]
     prices = pd.DataFrame(
         [
-            {"day": d, "key": k, "close": c, "lp": float(np.log(c)), "volume": 10}
-            for d, cs in zip(
-                days, [(100, 50), (100, 50), (130, 50), (131, 50), (131, 50)], strict=True
-            )
+            {"day": d, "key": k, "close": c, "lp": float(np.log(c)), "volume": 10, "r": 0.0}
+            for d, cs in zip(days, closes, strict=True)
             for k, c in zip(("A", "THIN"), cs, strict=True)
         ]
     )
@@ -257,16 +329,10 @@ def test_simulate_from_frames_skips_thin_stocks():
                 "p_crash": 0.1,
                 "avg_turnover": MIN_TURNOVER / 2,
             },
-            {
-                "day": days[0],
-                "key": "A",
-                "p_gain": 0.5,
-                "p_crash": 0.1,
-                "avg_turnover": MIN_TURNOVER,
-            },
+            {"day": days[0], "key": "A", "p_gain": 0.6, "p_crash": 0.1, "avg_turnover": 1e9},
         ]
     )
-    book = simulate(prices, scored, Rules("t", picks_per_day=1, target=0.25))
+    book = simulate(prices, scored, rules(target=0.25))
     assert [t["key"] for t in book["closed"]] == ["A"]
     assert book["closed"][0]["sell_day"] == days[3].isoformat()
 
@@ -293,3 +359,13 @@ def test_grok_final_result_skips_status_lines():
     assert final_result(out)["total_cost_usd"] == 1.1
     with pytest.raises(RuntimeError):
         final_result('{"type":"status"}')
+
+
+def test_grok_answer_takes_the_last_full_object_in_the_text():
+    from eqr.gems.chatter import answer
+
+    text = '{"note": "searching"}\n\n{"sentiment": "bullish", "mentions_14d": 3}'
+    assert answer({"text": text})["sentiment"] == "bullish"
+    assert answer({"text": "x", "structured_output": {"sentiment": "none"}})["sentiment"] == "none"
+    with pytest.raises(RuntimeError):
+        answer({"text": "no json here"})

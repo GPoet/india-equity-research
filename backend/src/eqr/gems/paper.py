@@ -1,5 +1,9 @@
-"""Paper trading on the gem agent's calls: it buys the top gems, sells on a written exit rule,
-and records every trade with dates, prices, costs, tax and profit after tax.
+"""Paper trading on the gem agent's calls, run as a portfolio: a fixed budget (Rs 20 lakh), at
+most a handful of positions, new money only into calls that clear a conviction bar, position
+sizes chosen by the agent (bigger for stronger calls, never more than the stock's trading can
+absorb), and profits compounding into later bets. Every trade is logged with dates, prices,
+size, costs, tax and profit after tax, and every quarter's growth is measured against the bar
+a quarter must clear (+26.8% gross = 20% after tax and costs).
 
 The same step runs in two places, so they cannot drift:
 - a backtest over days the model never saw (fitted on earlier years), and
@@ -21,53 +25,85 @@ import pandas as pd
 
 from eqr.gems.model import COSTS, CRASH_BAR, GAIN_BAR, TAX
 
-POSITION = 100_000.0  # rupees per trade in the stored book (the site rescales to any amount)
+CAPITAL = 2_000_000.0  # the agent's whole budget
 CAPACITY_SHARE = 0.05  # an order above ~5% of a day's value traded moves the price
-MIN_TURNOVER = POSITION / CAPACITY_SHARE  # Rs 20 lakh a day, so a Rs 1 lakh order can fill
+MIN_TICKET = 50_000.0  # smaller positions are not worth the attention
+MIN_TURNOVER = MIN_TICKET / CAPACITY_SHARE  # Rs 10 lakh a day: below this nothing fills cleanly
 CANDIDATES = 30  # ranked calls looked at each day
+
+# A day's prices for one stock: close, split-adjusted log price, shares traded, day's move.
+Price = tuple[float, float, float, float]
 
 
 @dataclass(frozen=True)
 class Rules:
     name: str
-    picks_per_day: int = 2
-    max_open: int = 10
+    max_open: int = 5
+    min_odds: float = 0.45  # only calls at least this likely to clear the bar get money
+    sizing: str = "conviction"  # "equal": budget / max_open; "conviction": more for stronger calls
+    max_weight: float = 0.35  # no position above this share of the portfolio
+    buys_per_day: int = 1
     target: float | None = GAIN_BAR  # sell when up this much (gross) ...
     trail: float | None = None  # ... or, once there, on this fall from the peak
     stop: float | None = CRASH_BAR  # sell when down this much
     max_days: int = 63  # sell after a quarter of trading days whatever happens
 
+    def weight(self, p_gain: float) -> float:
+        base = 1 / self.max_open
+        if self.sizing == "equal":
+            return base
+        return min(self.max_weight, base * p_gain / self.min_odds)
+
     def describe(self) -> str:
-        parts = []
+        sizing = (
+            "equal slices of the portfolio"
+            if self.sizing == "equal"
+            else f"{1 / self.max_open:.0%} of the portfolio, more for stronger calls (up to {self.max_weight:.0%})"
+        )
+        exits = []
         if self.target is not None and self.trail is None:
-            parts.append(f"sell at +{self.target:.1%}")
+            exits.append(f"sell at +{self.target:.1%}")
         if self.target is not None and self.trail is not None:
-            parts.append(
+            exits.append(
                 f"after reaching +{self.target:.1%}, sell on a {self.trail:.0%} fall from the peak"
             )
         if self.stop is not None:
-            parts.append(f"cut at {self.stop:.0%}")
-        parts.append(f"sell after {self.max_days} trading days")
+            exits.append(f"cut at {self.stop:.0%}")
+        exits.append(f"sell after {self.max_days} trading days")
         return (
-            f"Buy the top {self.picks_per_day} new calls a day, up to {self.max_open} open; "
-            + ", ".join(parts)
-            + "."
+            f"At most {self.max_open} positions. Buys only calls with odds of {self.min_odds:.0%} or "
+            f"better of clearing the bar, at most {self.buys_per_day} a day, sized at {sizing}, "
+            "never above 5% of a day's trading in the stock. Exits: " + ", ".join(exits) + "."
         )
 
 
-CANDIDATE_RULES = (
-    Rules("target, stop, quarter"),
-    Rules("trail after target", trail=0.10),
-    Rules("stop and quarter", target=None),
-    Rules("hold a quarter", target=None, stop=None),
-    Rules("target, stop, quarter (1 a day)", picks_per_day=1),
-    Rules("trail after target (1 a day)", picks_per_day=1, trail=0.10),
-)
+def _grid() -> tuple[Rules, ...]:
+    exits: dict[str, dict[str, Any]] = {
+        "target, stop, quarter": {},
+        "trail after target": {"trail": 0.10},
+        "hold a quarter": {"target": None, "stop": None},
+    }
+    out = []
+    for odds in (0.35, 0.45, 0.55):
+        for sizing in ("equal", "conviction"):
+            for ex_name, ex in exits.items():
+                out.append(
+                    Rules(
+                        f"odds {odds:.0%}, {sizing}, {ex_name}", min_odds=odds, sizing=sizing, **ex
+                    )
+                )
+    return tuple(out)
 
 
-def new_book(rules: Rules) -> dict[str, Any]:
+CANDIDATE_RULES = _grid()
+
+
+def new_book(rules: Rules, capital: float = CAPITAL) -> dict[str, Any]:
     return {
+        "kind": "portfolio",
         "rules": asdict(rules),
+        "capital": capital,
+        "cash": capital,
         "started": None,
         "last_day": None,
         "open": [],
@@ -75,11 +111,20 @@ def new_book(rules: Rules) -> dict[str, Any]:
         "pending_sell": [],
         "closed": [],
         "missed": 0,
+        "curve": [],
     }
 
 
 def rules_of(book: dict[str, Any]) -> Rules:
     return Rules(**book["rules"])
+
+
+def _value(pos: dict[str, Any]) -> float:
+    return pos["cost"] * float(np.exp(pos["last_lp"] - pos["lp"]))
+
+
+def equity(book: dict[str, Any]) -> float:
+    return book["cash"] + sum(_value(p) for p in book["open"])
 
 
 def _exit_reason(pos: dict[str, Any], lp: float, rules: Rules) -> str | None:
@@ -101,41 +146,45 @@ def _exit_reason(pos: dict[str, Any], lp: float, rules: Rules) -> str | None:
 def step(
     book: dict[str, Any],
     day: date,
-    prices: dict[str, tuple[float, float]],
+    prices: dict[str, Price],
     candidates: Iterable[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Advance the book by one trading day. `prices`: key -> (close, split-adjusted log price)
-    for stocks that traded that day. `candidates`: that day's calls, best first, each with
-    key, p_gain, p_crash, turnover. Returns a new book."""
+    """Advance the book by one trading day. `prices`: key -> (close, split-adjusted log price,
+    volume, day's move) for stocks that traded. `candidates`: that day's calls, best first,
+    each with key, p_gain, p_crash, turnover. Returns a new book."""
     rules = rules_of(book)
     iso = day.isoformat()
+    cash = float(book["cash"])
     closed = list(book["closed"])
-    still_selling = []
-    sold = set()
+    still_selling, sold = [], set()
     for ps in book["pending_sell"]:
         pos = next(p for p in book["open"] if p["key"] == ps["key"])
-        if ps["key"] in prices:
-            close, lp = prices[ps["key"]]
-            closed.append(
-                {
-                    "key": pos["key"],
-                    "buy_signal": pos["signal_day"],
-                    "buy_day": pos["day"],
-                    "buy_price": pos["price"],
-                    "sell_signal": ps["signal_day"],
-                    "sell_day": iso,
-                    "sell_price": close,
-                    "reason": ps["reason"],
-                    "held": pos["held"] + 1,
-                    "gross": float(np.exp(lp - pos["lp"]) - 1),
-                    "p_gain": pos["p_gain"],
-                    "p_crash": pos["p_crash"],
-                    "turnover": pos["turnover"],
-                }
-            )
-            sold.add(ps["key"])
-        else:
+        if ps["key"] not in prices:
             still_selling.append(ps)
+            continue
+        close, lp, _, _ = prices[ps["key"]]
+        gross = float(np.exp(lp - pos["lp"]) - 1)
+        cash += pos["cost"] * (1 + gross) - pos["cost"] * COSTS
+        closed.append(
+            {
+                "key": pos["key"],
+                "buy_signal": pos["signal_day"],
+                "buy_day": pos["day"],
+                "buy_price": pos["price"],
+                "sell_signal": ps["signal_day"],
+                "sell_day": iso,
+                "sell_price": close,
+                "reason": ps["reason"],
+                "held": pos["held"] + 1,
+                "gross": gross,
+                "size": pos["cost"],
+                "volume": pos["volume_in"],
+                "p_gain": pos["p_gain"],
+                "p_crash": pos["p_crash"],
+                "turnover": pos["turnover"],
+            }
+        )
+        sold.add(ps["key"])
 
     held_open = []
     for p in book["open"]:
@@ -143,30 +192,42 @@ def step(
             continue
         q = dict(p, held=p["held"] + 1)
         if q["key"] in prices:
-            close, lp = prices[q["key"]]
-            q["last_price"], q["last_lp"], q["last_day"] = close, lp, iso
+            close, lp, volume, change = prices[q["key"]]
+            q.update(last_price=close, last_lp=lp, last_day=iso, volume=volume, change=change)
             q["peak_lp"] = max(q["peak_lp"], lp)
+        else:
+            q.update(volume=0.0, change=0.0)
         held_open.append(q)
 
     missed = book["missed"]
+    worth = cash + sum(_value(p) for p in held_open)
     for pb in book["pending_buy"]:
-        if pb["key"] in prices and all(p["key"] != pb["key"] for p in held_open):
-            close, lp = prices[pb["key"]]
-            held_open.append(
-                {
-                    **pb,
-                    "day": iso,
-                    "price": close,
-                    "lp": lp,
-                    "peak_lp": lp,
-                    "held": 0,
-                    "last_price": close,
-                    "last_lp": lp,
-                    "last_day": iso,
-                }
-            )
-        else:
+        if pb["key"] not in prices or any(p["key"] == pb["key"] for p in held_open):
             missed += 1
+            continue
+        close, lp, volume, change = prices[pb["key"]]
+        size = min(rules.weight(pb["p_gain"]) * worth, cash, CAPACITY_SHARE * pb["turnover"])
+        if size < MIN_TICKET or len(held_open) >= rules.max_open:
+            missed += 1
+            continue
+        cash -= size
+        held_open.append(
+            {
+                **pb,
+                "day": iso,
+                "price": close,
+                "lp": lp,
+                "peak_lp": lp,
+                "held": 0,
+                "cost": size,
+                "volume_in": volume,
+                "last_price": close,
+                "last_lp": lp,
+                "last_day": iso,
+                "volume": volume,
+                "change": change,
+            }
+        )
 
     selling = {ps["key"] for ps in still_selling}
     new_sells = list(still_selling)
@@ -178,25 +239,31 @@ def step(
             new_sells.append({"key": q["key"], "signal_day": iso, "reason": reason})
 
     taken = {q["key"] for q in held_open}
-    slots = min(rules.picks_per_day, rules.max_open - len(held_open))
-    buys = []
-    for c in candidates:
-        if len(buys) >= slots:
-            break
-        if c["key"] in taken:
-            continue
-        buys.append(
-            {
-                "key": c["key"],
-                "signal_day": iso,
-                "p_gain": float(c["p_gain"]),
-                "p_crash": float(c["p_crash"]),
-                "turnover": float(c["turnover"]),
-            }
-        )
-        taken.add(c["key"])
-    return {
+    slots = min(rules.buys_per_day, rules.max_open - len(held_open))
+    buys: list[dict[str, Any]] = []
+    if cash >= MIN_TICKET:
+        for c in candidates:
+            if len(buys) >= slots or c["p_gain"] < rules.min_odds:
+                break  # best first: nothing further down clears the bar either
+            if c["key"] in taken or CAPACITY_SHARE * c["turnover"] < MIN_TICKET:
+                continue
+            px = prices.get(c["key"])
+            buys.append(
+                {
+                    "key": c["key"],
+                    "signal_day": iso,
+                    "p_gain": float(c["p_gain"]),
+                    "p_crash": float(c["p_crash"]),
+                    "turnover": float(c["turnover"]),
+                    "signal_price": px[0] if px else None,
+                    "signal_volume": px[2] if px else None,
+                    "signal_change": px[3] if px else None,
+                }
+            )
+            taken.add(c["key"])
+    out = {
         **book,
+        "cash": cash,
         "started": book["started"] or iso,
         "last_day": iso,
         "open": held_open,
@@ -205,9 +272,11 @@ def step(
         "closed": closed,
         "missed": missed,
     }
+    out["curve"] = [*book["curve"], [iso, round(equity(out), 2)]]
+    return out
 
 
-def money(gross: float, size: float = POSITION) -> dict[str, float]:
+def money(gross: float, size: float) -> dict[str, float]:
     """One trade in rupees: costs on the round trip, short-term capital gains tax on a profit
     (20% + 4% cess), profit after tax. Losses pay no tax here; the summary sets them off."""
     pnl = size * gross
@@ -223,85 +292,119 @@ def _fy(iso: str) -> str:
     return f"FY{(start + 1) % 100:02d}"
 
 
-def summary(closed: list[dict[str, Any]], rules: Rules, size: float = POSITION) -> dict[str, Any]:
-    """Totals for closed trades. Tax is worked out per financial year with losses set off
-    against gains, as the Income Tax Act allows for short-term capital losses."""
-    if not closed:
-        return {"trades": 0}
+def quarters(curve: list[list[Any]], capital: float) -> list[dict[str, Any]]:
+    """Growth of the whole portfolio (marked to market, before tax) in each calendar quarter,
+    against the bar a quarter must clear."""
+    if not curve:
+        return []
+    s = pd.Series({pd.Timestamp(d): v for d, v in curve}).sort_index()
+    out, prev = [], capital
+    for q, v in s.groupby(s.index.to_period("Q")):
+        end = float(v.iloc[-1])
+        growth = end / prev - 1
+        out.append(
+            {
+                "quarter": f"{q.year} Q{q.quarter}",
+                "from": v.index[0].date().isoformat(),
+                "to": v.index[-1].date().isoformat(),
+                "start": prev,
+                "end": end,
+                "growth": growth,
+                "met": growth >= GAIN_BAR,
+                "partial": len(v) < 55,  # under ~55 trading days: the quarter is not complete
+            }
+        )
+        prev = end
+    return out
+
+
+def summary(book: dict[str, Any]) -> dict[str, Any]:
+    """Portfolio totals. Tax is worked out per financial year on realised trades, with losses
+    set off against gains, as the Income Tax Act allows for short-term capital losses."""
+    closed = book["closed"]
+    capital = book["capital"]
+    now = equity(book) if book["last_day"] else capital
     nets: dict[str, float] = {}
     gross_pnl = costs = 0.0
     for t in closed:
-        m = money(t["gross"], size)
+        m = money(t["gross"], t["size"])
         gross_pnl += m["pnl"]
         costs += m["costs"]
         fy = _fy(t["sell_day"])
         nets[fy] = nets.get(fy, 0.0) + m["pnl"] - m["costs"]
     tax = sum(TAX * max(v, 0.0) for v in nets.values())
-    pat = gross_pnl - costs - tax
-    g = np.array([t["gross"] for t in closed])
-    capital = rules.max_open * size
-    first = min(t["buy_day"] for t in closed)
-    last = max(t["sell_day"] for t in closed)
+    curve = np.array([v for _, v in book["curve"]] or [capital], dtype="float64")
+    peak = np.maximum.accumulate(curve)
+    qs = quarters(book["curve"], capital)
+    full = [q for q in qs if not q["partial"]]
+    g = np.array([t["gross"] for t in closed], dtype="float64")
     return {
         "trades": len(closed),
         "won": int((g - COSTS > 0).sum()),
         "reached_target": int((g >= GAIN_BAR).sum()),
         "crashed": int((g <= CRASH_BAR).sum()),
-        "avg_gross": float(g.mean()),
-        "median_gross": float(np.median(g)),
-        "avg_held": float(np.mean([t["held"] for t in closed])),
+        "avg_gross": float(g.mean()) if len(g) else None,
+        "median_gross": float(np.median(g)) if len(g) else None,
+        "avg_held": float(np.mean([t["held"] for t in closed])) if closed else None,
+        "capital": capital,
+        "equity": now,
+        "cash": book["cash"],
+        "invested": now - book["cash"],
+        "growth": now / capital - 1,
         "gross_pnl": gross_pnl,
         "costs": costs,
         "tax": tax,
-        "pat": pat,
-        "capital": capital,
-        "return_on_capital": pat / capital,
-        "from": first,
-        "to": last,
+        "pat": gross_pnl - costs - tax,
+        "after_tax_equity": now - tax,
+        "max_drawdown": float((curve / peak - 1).min()),
+        "quarters": qs,
+        "quarters_met": sum(q["met"] for q in full),
+        "quarters_full": len(full),
+        "from": book["started"],
+        "to": book["last_day"],
         "tax_by_fy": {k: TAX * max(v, 0.0) for k, v in sorted(nets.items())},
     }
 
 
+def prices_of(rows: pd.DataFrame) -> dict[str, Price]:
+    """One day's signals() rows (day, key, close, lp, volume, r) for stocks that traded."""
+    traded = rows[rows["volume"] > 0]
+    return dict(
+        zip(
+            traded["key"].astype(str),
+            zip(
+                traded["close"].astype(float),
+                traded["lp"].astype(float),
+                traded["volume"].astype(float),
+                np.expm1(traded["r"].astype(float)),
+                strict=True,
+            ),
+            strict=True,
+        )
+    )
+
+
+def calls_of(scored: pd.DataFrame) -> list[dict[str, Any]]:
+    """One day's scored rows as calls, best first (only stocks a minimum ticket can fill)."""
+    ok = scored[scored["avg_turnover"] >= MIN_TURNOVER]
+    return [
+        {"key": str(r.key), "p_gain": r.p_gain, "p_crash": r.p_crash, "turnover": r.avg_turnover}
+        for r in ok.sort_values("p_gain", ascending=False).head(CANDIDATES).itertuples()
+    ]
+
+
 def day_inputs(
     prices: pd.DataFrame, scored: pd.DataFrame
-) -> Iterable[tuple[date, dict[str, tuple[float, float]], list[dict[str, Any]]]]:
-    """(day, prices that day, that day's calls best first). `prices`: signals() rows (day, key,
-    close, lp, volume). `scored`: eligible rows with p_gain and p_crash."""
-    traded = prices[prices["volume"] > 0]
-    by_day_px = {
-        d: dict(
-            zip(
-                g["key"].astype(str),
-                zip(g["close"].astype(float), g["lp"].astype(float), strict=True),
-                strict=True,
-            )
-        )
-        for d, g in traded.groupby("day", sort=True)
-    }
-    ok = scored[scored["avg_turnover"] >= MIN_TURNOVER]
-    by_day_calls = {
-        d: [
-            {
-                "key": str(r.key),
-                "p_gain": r.p_gain,
-                "p_crash": r.p_crash,
-                "turnover": r.avg_turnover,
-            }
-            for r in g.sort_values("p_gain", ascending=False).head(CANDIDATES).itertuples()
-        ]
-        for d, g in ok.groupby("day", sort=True)
-    }
+) -> Iterable[tuple[date, dict[str, Price], list[dict[str, Any]]]]:
+    """(day, prices that day, that day's calls best first)."""
+    by_day_px = {d: prices_of(g) for d, g in prices.groupby("day", sort=True)}
+    by_day_calls = {d: calls_of(g) for d, g in scored.groupby("day", sort=True)}
     for d in sorted(by_day_px):
         yield d, by_day_px[d], by_day_calls.get(d, [])
 
 
-def simulate(prices: pd.DataFrame, scored: pd.DataFrame, rules: Rules) -> dict[str, Any]:
-    return replay(list(day_inputs(prices, scored)), rules)
-
-
 def replay(
-    inputs: list[tuple[date, dict[str, tuple[float, float]], list[dict[str, Any]]]],
-    rules: Rules,
+    inputs: list[tuple[date, dict[str, Price], list[dict[str, Any]]]], rules: Rules
 ) -> dict[str, Any]:
     book = new_book(rules)
     for d, px, calls in inputs:
@@ -309,32 +412,36 @@ def replay(
     return book
 
 
+def simulate(prices: pd.DataFrame, scored: pd.DataFrame, rules: Rules) -> dict[str, Any]:
+    return replay(list(day_inputs(prices, scored)), rules)
+
+
 def choose_rules(prices: pd.DataFrame, scored: pd.DataFrame) -> tuple[Rules, list[dict[str, Any]]]:
-    """Pick the exit rule with the best after-tax return on capital over a validation stretch."""
-    results = []
+    """Pick the odds bar, sizing and exit rule that grew the portfolio most over a validation
+    stretch (after tax)."""
     inputs = list(day_inputs(prices, scored))
+    results = []
     for rules in CANDIDATE_RULES:
-        book = replay(inputs, rules)
-        s = summary(book["closed"], rules)
+        s = summary(replay(inputs, rules))
         results.append(
             {
                 "rules": rules.name,
-                **{
-                    k: s.get(k)
-                    for k in ("trades", "pat", "return_on_capital", "reached_target", "crashed")
-                },
+                "trades": s["trades"],
+                "growth_after_tax": s["after_tax_equity"] / s["capital"] - 1,
+                "quarters_met": s["quarters_met"],
+                "quarters_full": s["quarters_full"],
+                "max_drawdown": s["max_drawdown"],
             }
         )
-    best = max(results, key=lambda r: r["return_on_capital"] or -1e9)
+    best = max(results, key=lambda r: r["growth_after_tax"])
     return next(r for r in CANDIDATE_RULES if r.name == best["rules"]), results
 
 
-def view(
-    book: dict[str, Any], names: dict[str, dict[str, Any]], size: float = POSITION
-) -> dict[str, Any]:
+def view(book: dict[str, Any], names: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """The book as the site shows it: names, rupee figures per trade, open positions marked to
-    the last close, pending calls, and the totals."""
+    the last close, pending calls with their planned size, and the totals."""
     rules = rules_of(book)
+    worth = equity(book)
 
     def label(key: str) -> dict[str, Any]:
         info = names.get(key, {})
@@ -346,7 +453,7 @@ def view(
         }
 
     closed = [
-        {**label(t["key"]), **t, **money(t["gross"], size)}
+        {**label(t["key"]), **t, **money(t["gross"], t["size"])}
         for t in sorted(book["closed"], key=lambda t: t["sell_day"], reverse=True)
     ]
     selling = {ps["key"]: ps for ps in book["pending_sell"]}
@@ -364,23 +471,49 @@ def view(
                 "last_day": p["last_day"],
                 "held": p["held"],
                 "gross": gross,
+                "size": p["cost"],
+                "value": _value(p),
+                "weight": _value(p) / worth if worth else None,
+                "volume": p.get("volume"),
+                "change": p.get("change"),
                 "p_gain": p["p_gain"],
                 "p_crash": p["p_crash"],
                 "turnover": p["turnover"],
                 "sell_call": ps["reason"] if ps else None,
                 "sell_signal": ps["signal_day"] if ps else None,
-                **money(gross, size),
+                **money(gross, p["cost"]),
             }
         )
+    calls = [
+        {
+            **label(b["key"]),
+            **b,
+            "planned_size": min(
+                rules.weight(b["p_gain"]) * worth, book["cash"], CAPACITY_SHARE * b["turnover"]
+            ),
+        }
+        for b in book["pending_buy"]
+    ]
     return {
         "rules": asdict(rules),
         "rules_text": rules.describe(),
-        "position": size,
         "started": book["started"],
         "last_day": book["last_day"],
         "open": sorted(open_, key=lambda p: p["buy_day"], reverse=True),
-        "buy_calls": [{**label(b["key"]), **b} for b in book["pending_buy"]],
+        "buy_calls": calls,
         "closed": closed,
         "missed": book["missed"],
-        "summary": summary(book["closed"], rules, size),
+        "curve": book["curve"],
+        "summary": summary(book),
+        "target_quarter": GAIN_BAR,
     }
+
+
+def adopt(book: dict[str, Any] | None, rules: Rules) -> dict[str, Any]:
+    """The live book to carry on: a fresh one when there is none or it predates the portfolio
+    format; otherwise the same book, switched to `rules` while it has sold nothing yet."""
+    if not book or book.get("kind") != "portfolio":
+        return new_book(rules)
+    if not book["closed"] and book["rules"] != asdict(rules):
+        return {**book, "rules": asdict(rules)}
+    return book

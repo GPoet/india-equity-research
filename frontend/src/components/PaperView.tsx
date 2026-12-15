@@ -1,53 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 
 import { api, ApiError, type Paper, type PaperBook } from "@/lib/api";
-import { inrShort, pct, rupees } from "@/lib/format";
-
-const AMOUNT_KEY = "eqr.paper.amount";
-const CAPACITY_SHARE = 0.05; // above ~5% of a day's value traded, your own order moves the price
+import { inrShort, pct, rupees, shares } from "@/lib/format";
 
 function longDate(iso: string | null | undefined): string {
   if (!iso) return "–";
   return new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
-}
-
-// The amount per trade, remembered in this browser (prerendered pages use the default).
-const DEFAULT_AMOUNT = 100000;
-const amountListeners = new Set<() => void>();
-let chosen: number | null = null;
-
-function readAmount(): number {
-  if (chosen !== null) return chosen;
-  try {
-    const v = Number(window.localStorage.getItem(AMOUNT_KEY));
-    return Number.isFinite(v) && v >= 1000 ? v : DEFAULT_AMOUNT;
-  } catch {
-    return DEFAULT_AMOUNT;
-  }
-}
-
-function saveAmount(v: number): void {
-  chosen = v;
-  try {
-    window.localStorage.setItem(AMOUNT_KEY, String(v));
-  } catch {
-    /* storage blocked: the amount lasts until the page is closed */
-  }
-  amountListeners.forEach((l) => l());
-}
-
-function useAmount(): number {
-  return useSyncExternalStore(
-    (l) => {
-      amountListeners.add(l);
-      return () => amountListeners.delete(l);
-    },
-    readAmount,
-    () => DEFAULT_AMOUNT,
-  );
 }
 
 function Stock({ s }: { s: { key: string; ticker: string; name: string; link: string | null } }) {
@@ -69,87 +30,132 @@ function Stock({ s }: { s: { key: string; ticker: string; name: string; link: st
   );
 }
 
-function Signed({ x, children }: { x: number; children: React.ReactNode }) {
-  return <span className={x > 0 ? "up" : x < 0 ? "down" : "muted"}>{children}</span>;
+function Signed({ x, children }: { x: number | null | undefined; children: React.ReactNode }) {
+  const v = x ?? 0;
+  return <span className={v > 0 ? "up" : v < 0 ? "down" : "muted"}>{children}</span>;
 }
 
-function TooBig({ amount, turnover }: { amount: number; turnover: number }) {
-  if (amount <= turnover * CAPACITY_SHARE) return null;
-  return (
-    <div className="stock-name" title={`Trades about ${inrShort(turnover)} a day: an order of ${inrShort(amount)} would move the price`}>
-      too big to fill cleanly
-    </div>
-  );
+function DayMove({ x }: { x: number | null | undefined }) {
+  if (x === null || x === undefined) return <span className="muted">–</span>;
+  return <Signed x={x}>{pct(x, true)}</Signed>;
 }
 
-function Summary({ book, k }: { book: PaperBook; k: number }) {
+function Summary({ book }: { book: PaperBook }) {
   const s = book.summary;
-  if (!s.trades) return <p className="small muted">No closed trades yet.</p>;
-  const capital = (s.capital ?? 0) * k;
   return (
     <div className="paper-sums">
       <div>
-        <span className="paper-big"><Signed x={s.pat ?? 0}>{rupees((s.pat ?? 0) * k)}</Signed></span>
-        <span className="small muted">profit after costs and tax on {rupees(capital)} ({book.rules.max_open} slots of {rupees(book.position * k)})</span>
+        <span className="paper-big"><Signed x={s.growth}>{rupees(s.equity)}</Signed></span>
+        <span className="small muted">
+          portfolio now, from {rupees(s.capital)} ({pct(s.growth, true)} before tax); {rupees(s.after_tax_equity)} after tax on gains
+          already taken
+        </span>
       </div>
       <div>
-        <span className="paper-big"><Signed x={s.return_on_capital ?? 0}>{pct(s.return_on_capital, true)}</Signed></span>
-        <span className="small muted">on that capital, {longDate(s.from)} to {longDate(s.to)}</span>
+        <span className="paper-big">{rupees(s.invested)}</span>
+        <span className="small muted">in {book.open.length} position{book.open.length === 1 ? "" : "s"}, {rupees(s.cash)} in cash</span>
       </div>
       <div>
-        <span className="paper-big">{s.won} of {s.trades}</span>
-        <span className="small muted">trades made money after costs; {s.reached_target} reached the target, {s.crashed} fell 20% or more</span>
+        <span className="paper-big">{s.quarters_full ? `${s.quarters_met} of ${s.quarters_full}` : "–"}</span>
+        <span className="small muted">full quarters that grew the portfolio +{pct(book.target_quarter, false, 1)} or more (the goal)</span>
       </div>
       <div>
-        <span className="paper-big">{pct(s.median_gross, true)}</span>
-        <span className="small muted">median trade before costs and tax (average {pct(s.avg_gross, true)}), held {Math.round(s.avg_held ?? 0)} trading days on average</span>
+        <span className="paper-big">{s.trades ? `${s.won} of ${s.trades}` : "–"}</span>
+        <span className="small muted">
+          {s.trades
+            ? `trades made money after costs; ${s.reached_target} reached +${pct(book.target_quarter, false, 0)}, ${s.crashed} fell 20% or more. Worst fall from a peak ${pct(s.max_drawdown, false, 0)}`
+            : "no trades closed yet"}
+        </span>
       </div>
-      {(() => {
-        const pats = book.closed.map((t) => t.pat).sort((a, b) => b - a);
-        const total = pats.reduce((a, b) => a + b, 0);
-        const top3 = pats.slice(0, 3).reduce((a, b) => a + b, 0);
-        if (pats.length < 6 || total <= 0) return null;
-        return (
-          <p className="small" style={{ gridColumn: "1 / -1" }}>
-            The three best trades made {rupees(top3 * k)} before set-off. Without them the book would show{" "}
-            <Signed x={total - top3}>{rupees((total - top3) * k)}</Signed>. A few big winners carry the result, so expect long dull or
-            losing stretches between them.
-          </p>
-        );
-      })()}
-      <p className="small muted" style={{ gridColumn: "1 / -1" }}>
-        Costs {rupees((s.costs ?? 0) * k)}. Tax {rupees((s.tax ?? 0) * k)}: 20% short-term capital gains plus 4% cess, with each financial
-        year&apos;s losses set off against its gains
-        {s.tax_by_fy && ` (${Object.entries(s.tax_by_fy).map(([fy, t]) => `${fy} ${rupees(t * k)}`).join(", ")})`}. Per-trade tax below
-        is before set-off.
-      </p>
+      {s.trades > 0 && (
+        <p className="small muted" style={{ gridColumn: "1 / -1" }}>
+          Costs {rupees(s.costs)}. Tax {rupees(s.tax)}: 20% short-term capital gains plus 4% cess, with each financial year&apos;s
+          losses set off against its gains
+          {s.tax_by_fy && Object.keys(s.tax_by_fy).length > 0 && ` (${Object.entries(s.tax_by_fy).map(([fy, t]) => `${fy} ${rupees(t)}`).join(", ")})`}.
+          Per-trade tax below is before set-off.
+        </p>
+      )}
     </div>
   );
 }
 
-function Calls({ book, amount }: { book: PaperBook; amount: number }) {
+function Quarters({ book }: { book: PaperBook }) {
+  const qs = book.summary.quarters ?? [];
+  if (qs.length === 0) return null;
+  return (
+    <>
+      <h3 className="paper-h">Quarter by quarter</h3>
+      <div className="table-scroll">
+        <table className="scan-table">
+          <thead>
+            <tr>
+              <th>Quarter</th>
+              <th className="num">Start</th>
+              <th className="num">End</th>
+              <th className="num">Growth</th>
+              <th>Goal +{pct(book.target_quarter, false, 1)}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {qs.map((q) => (
+              <tr key={q.quarter}>
+                <td>{q.quarter}{q.partial && <span className="muted small"> (to {longDate(q.to)})</span>}</td>
+                <td className="num">{rupees(q.start)}</td>
+                <td className="num">{rupees(q.end)}</td>
+                <td className="num"><Signed x={q.growth}>{pct(q.growth, true)}</Signed></td>
+                <td>
+                  {q.partial ? <span className="muted small">in progress</span> : q.met ? <span className="tag good">met</span> : <span className="tag bad">missed</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="small muted" style={{ marginTop: "0.5rem" }}>Growth of the whole portfolio, cash included, marked at each quarter&apos;s last close, before tax.</p>
+    </>
+  );
+}
+
+function Calls({ book }: { book: PaperBook }) {
   if (book.buy_calls.length === 0) return null;
   return (
     <>
       <h3 className="paper-h">Buy calls for the next trading day</h3>
       <p className="small muted">Made at the close of {longDate(book.last_day)}. The book buys these at the next close.</p>
-      <ul className="paper-calls">
-        {book.buy_calls.map((c) => (
-          <li key={c.key}>
-            <Stock s={c} />
-            <span className="small muted">
-              odds of the target {pct(c.p_gain, false, 0)}, crash odds {pct(c.p_crash, false, 0)}
-            </span>
-            <TooBig amount={amount} turnover={c.turnover} />
-          </li>
-        ))}
-      </ul>
+      <div className="table-scroll">
+        <table className="scan-table">
+          <thead>
+            <tr>
+              <th>Stock</th>
+              <th className="num">Size</th>
+              <th className="num">Price</th>
+              <th className="num">Volume</th>
+              <th className="num">Day move</th>
+              <th className="num">Odds of target</th>
+              <th className="num">Crash odds</th>
+            </tr>
+          </thead>
+          <tbody>
+            {book.buy_calls.map((c) => (
+              <tr key={c.key}>
+                <td><Stock s={c} /></td>
+                <td className="num">{rupees(c.planned_size)}<div className="stock-name">trades {inrShort(c.turnover)} a day</div></td>
+                <td className="num">{rupees(c.signal_price, true)}</td>
+                <td className="num">{shares(c.signal_volume)}</td>
+                <td className="num"><DayMove x={c.signal_change} /></td>
+                <td className="num"><strong>{pct(c.p_gain, false, 0)}</strong></td>
+                <td className="num">{pct(c.p_crash, false, 0)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 }
 
-function OpenTable({ book, k, amount }: { book: PaperBook; k: number; amount: number }) {
-  if (book.open.length === 0) return <p className="small muted">Nothing open.</p>;
+function OpenTable({ book }: { book: PaperBook }) {
+  if (book.open.length === 0) return <p className="small muted">Nothing open: the agent is in cash until a call clears its bar.</p>;
   return (
     <div className="table-scroll">
       <table className="scan-table">
@@ -157,8 +163,11 @@ function OpenTable({ book, k, amount }: { book: PaperBook; k: number; amount: nu
           <tr>
             <th>Stock</th>
             <th>Bought</th>
+            <th className="num" title="Money put in, and what it is worth at the last close">Size</th>
             <th className="num">Buy price</th>
             <th className="num">Last close</th>
+            <th className="num" title="Shares traded on the last day">Volume</th>
+            <th className="num" title="The stock's move on the last trading day">Day move</th>
             <th className="num">Days held</th>
             <th className="num">Gain</th>
             <th className="num" title="If sold at the last close, after costs and tax">Profit after tax now</th>
@@ -168,13 +177,16 @@ function OpenTable({ book, k, amount }: { book: PaperBook; k: number; amount: nu
         <tbody>
           {book.open.map((p) => (
             <tr key={p.key}>
-              <td><Stock s={p} /><TooBig amount={amount} turnover={p.turnover} /></td>
+              <td><Stock s={p} /></td>
               <td>{longDate(p.buy_day)}</td>
+              <td className="num">{rupees(p.size)}<div className="stock-name">now {rupees(p.value)}, {pct(p.weight, false, 0)} of the book</div></td>
               <td className="num">{rupees(p.buy_price, true)}</td>
               <td className="num">{rupees(p.last_price, true)}<div className="stock-name">{longDate(p.last_day)}</div></td>
+              <td className="num">{shares(p.volume)}</td>
+              <td className="num"><DayMove x={p.change} /></td>
               <td className="num">{p.held}</td>
               <td className="num"><Signed x={p.gross}>{pct(p.gross, true)}</Signed></td>
-              <td className="num"><Signed x={p.pat}>{rupees(p.pat * k)}</Signed></td>
+              <td className="num"><Signed x={p.pat}>{rupees(p.pat)}</Signed></td>
               <td>
                 {p.sell_call ? (
                   <span className="tag bad" title={`Called at the close of ${longDate(p.sell_signal)}; sells at the next close`}>Sell: {p.sell_call}</span>
@@ -190,7 +202,7 @@ function OpenTable({ book, k, amount }: { book: PaperBook; k: number; amount: nu
   );
 }
 
-function TradeLog({ book, k, amount }: { book: PaperBook; k: number; amount: number }) {
+function TradeLog({ book }: { book: PaperBook }) {
   const [all, setAll] = useState(false);
   if (book.closed.length === 0) return <p className="small muted">No closed trades yet.</p>;
   const rows = all ? book.closed : book.closed.slice(0, 50);
@@ -202,7 +214,9 @@ function TradeLog({ book, k, amount }: { book: PaperBook; k: number; amount: num
             <tr>
               <th>Stock</th>
               <th>Bought</th>
+              <th className="num">Size</th>
               <th className="num">Buy price</th>
+              <th className="num" title="Shares traded on the day it was bought">Volume</th>
               <th>Sold</th>
               <th className="num">Sell price</th>
               <th>Why sold</th>
@@ -217,18 +231,20 @@ function TradeLog({ book, k, amount }: { book: PaperBook; k: number; amount: num
           <tbody>
             {rows.map((t) => (
               <tr key={t.key + t.buy_day}>
-                <td><Stock s={t} /><TooBig amount={amount} turnover={t.turnover} /></td>
+                <td><Stock s={t} /></td>
                 <td>{longDate(t.buy_day)}</td>
+                <td className="num">{rupees(t.size)}</td>
                 <td className="num">{rupees(t.buy_price, true)}</td>
+                <td className="num">{shares(t.volume)}</td>
                 <td>{longDate(t.sell_day)}</td>
                 <td className="num">{rupees(t.sell_price, true)}</td>
                 <td className="small">{t.reason}</td>
                 <td className="num">{t.held}</td>
                 <td className="num"><Signed x={t.gross}>{pct(t.gross, true)}</Signed></td>
-                <td className="num">{rupees(t.pnl * k)}</td>
-                <td className="num muted">{rupees(t.costs * k)}</td>
-                <td className="num muted">{rupees(t.tax * k)}</td>
-                <td className="num"><strong><Signed x={t.pat}>{rupees(t.pat * k)}</Signed></strong></td>
+                <td className="num">{rupees(t.pnl)}</td>
+                <td className="num muted">{rupees(t.costs)}</td>
+                <td className="num muted">{rupees(t.tax)}</td>
+                <td className="num"><strong><Signed x={t.pat}>{rupees(t.pat)}</Signed></strong></td>
               </tr>
             ))}
           </tbody>
@@ -253,7 +269,6 @@ export function PaperView() {
   const [data, setData] = useState<Paper | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<"live" | "backtest">("live");
-  const amount = useAmount();
 
   useEffect(() => {
     let live = true;
@@ -271,14 +286,14 @@ export function PaperView() {
   }, []);
 
   const book = tab === "live" ? data?.live : data?.backtest;
-  const k = book ? amount / book.position : 1;
+  const isPortfolio = book?.summary && "equity" in book.summary;
   return (
     <article>
       <h1 style={{ fontSize: "var(--step-2)", fontWeight: 800 }}>Paper trades</h1>
       <p className="muted" style={{ margin: "0.5rem 0 1.25rem", maxWidth: "46rem" }}>
-        The gem agent trades a pretend account on its own calls. It buys the top-ranked gems and sells when its exit rule fires,
-        and every trade is logged with dates, prices, costs, tax and profit after tax. A call made at one day&apos;s close fills at
-        the next day&apos;s close, because it can only be known after the market shuts.
+        The gem agent runs a pretend ₹20 lakh portfolio on its own calls, aiming to grow it +27% a quarter. It holds at most five
+        stocks, puts money only into its strongest calls, sizes each bet itself, and sells when its exit rule fires. A call made at
+        one day&apos;s close fills at the next day&apos;s close, because it can only be known after the market shuts.
       </p>
       {error && <p className="error">{error}</p>}
       {data?.missing && <p className="muted">The paper book starts after the next scheduled scan.</p>}
@@ -286,47 +301,44 @@ export function PaperView() {
         <>
           <div className="paper-bar">
             <div className="chips" role="group" aria-label="Which book">
-              <button className="chip" aria-pressed={tab === "live"} onClick={() => setTab("live")}>Live book</button>
+              <button className="chip" aria-pressed={tab === "live"} onClick={() => setTab("live")}>Live portfolio</button>
               <button className="chip" aria-pressed={tab === "backtest"} onClick={() => setTab("backtest")} disabled={!data.backtest}>
                 Backtest on unseen data
               </button>
             </div>
-            <label className="small">
-              <span className="filter-label">Amount per trade</span>{" "}
-              <select className="filter-select" value={amount} onChange={(e) => saveAmount(Number(e.target.value))}>
-                {[25000, 50000, 100000, 200000, 500000, 1000000].map((v) => (
-                  <option key={v} value={v}>{rupees(v)}</option>
-                ))}
-              </select>
-            </label>
           </div>
-          {!book && <p className="muted">{tab === "live" ? "The live book has not started yet." : "The backtest appears after the next model refit."}</p>}
-          {book && (
+          {(!book || !isPortfolio) && (
+            <p className="muted">
+              {tab === "live" ? "The ₹20 lakh portfolio starts with the next scheduled scan." : "The backtest appears after the next model refit."}
+            </p>
+          )}
+          {book && isPortfolio && (
             <>
-              <p className="note">
+              <p className="note small">
                 {tab === "live" ? (
                   <>Running since {longDate(book.started)}, last updated with the close of {longDate(book.last_day)}. </>
                 ) : (
                   data.backtest && (
                     <>
-                      The same agent and rule replayed from {longDate(data.backtest.tested_from)} with a model fitted only on data up
-                      to {longDate(data.backtest.model_fitted_to)}, so it never saw these days. The exit rule was picked on 2024, also
-                      before this stretch.{" "}
+                      Replayed from {longDate(data.backtest.tested_from)} with a model fitted only on data up to{" "}
+                      {longDate(data.backtest.model_fitted_to)}, so it never saw these days. The odds bar, sizing and exit rule were picked
+                      on 2024, also before this stretch.{" "}
                     </>
                   )
                 )}
-                Rule: {book.rules_text} Only stocks trading ₹20 lakh+ a day are bought, so a ₹1 lakh order can fill.
-                {book.missed > 0 && ` ${book.missed} calls were not filled because the stock did not trade the next day.`}
+                {book.rules_text}
+                {book.missed > 0 && ` ${book.missed} calls were not filled (the stock did not trade, or there was no room or cash).`}
               </p>
-              <Summary book={book} k={k} />
-              {tab === "live" && <Calls book={book} amount={amount} />}
+              <Summary book={book} />
+              <Quarters book={book} />
+              {tab === "live" && <Calls book={book} />}
               <h3 className="paper-h">Open positions</h3>
-              <OpenTable book={book} k={k} amount={amount} />
+              <OpenTable book={book} />
               <h3 className="paper-h">Trade log</h3>
-              <TradeLog book={book} k={k} amount={amount} />
+              <TradeLog book={book} />
               <p className="small muted" style={{ marginTop: "1rem" }}>
                 Limits: fills assume you could trade at the closing price. A stock locked at its upper circuit often cannot be bought
-                at all, and SME shares trade only in fixed lots. Red-flag filtering applies to the live book only, because past red
+                at all, and SME shares trade only in fixed lots. Red-flag filtering applies to the live portfolio only, because past red
                 flags were not recorded.
               </p>
             </>

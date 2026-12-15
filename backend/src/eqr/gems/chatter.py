@@ -71,28 +71,42 @@ def prompt(name: str, ticker: str, exchange: str, series: str) -> str:
     )
 
 
-def final_result(stdout: str) -> dict[str, Any]:
-    """The result object from `grok --output-format json`. Newer versions print other JSON
-    lines (status events) before it, so take the last object that carries the reply text."""
+def objects(text: str) -> list[dict[str, Any]]:
+    """Every JSON object in `text`, in order (Grok's output and its reply text can both hold
+    more than one, e.g. a status line or a draft before the final answer)."""
     dec = json.JSONDecoder()
     found: list[dict[str, Any]] = []
     i = 0
-    while i < len(stdout):
-        if stdout[i] != "{":
-            i += 1
-            continue
+    while (i := text.find("{", i)) >= 0:
         try:
-            obj, end = dec.raw_decode(stdout, i)
+            obj, end = dec.raw_decode(text, i)
         except ValueError:
             i += 1
             continue
         if isinstance(obj, dict):
             found.append(obj)
         i = end
-    with_text = [o for o in found if isinstance(o.get("text"), str)]
+    return found
+
+
+def final_result(stdout: str) -> dict[str, Any]:
+    """The result object from `grok --output-format json`: the last one carrying reply text."""
+    with_text = [o for o in objects(stdout) if isinstance(o.get("text"), str)]
     if not with_text:
         raise RuntimeError(f"Grok printed no result: {stdout[:200]!r}")
     return with_text[-1]
+
+
+def answer(out: dict[str, Any]) -> dict[str, Any]:
+    """The schema-shaped answer: a structured field if Grok gives one, else the last object in
+    the reply text that has the answer's fields."""
+    for key in ("structured_output", "structuredOutput", "output"):
+        if isinstance(out.get(key), dict) and "sentiment" in out[key]:
+            return out[key]
+    hits = [o for o in objects(out.get("text") or "") if "sentiment" in o]
+    if not hits:
+        raise RuntimeError(f"Grok returned no answer: {(out.get('text') or '')[:200]!r}")
+    return hits[-1]
 
 
 def lookup(binary: str, name: str, ticker: str, exchange: str, series: str) -> dict[str, Any]:
@@ -129,10 +143,7 @@ def lookup(binary: str, name: str, ticker: str, exchange: str, series: str) -> d
     text = (out.get("text") or "").strip()
     if any(w in text.lower()[:300] for w in LIMIT_WORDS) and "{" not in text:
         raise LimitReached(text[:300])
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0:
-        raise RuntimeError("Grok returned no JSON")
-    data = json.loads(text[start : end + 1])
+    data = answer(out)
     return {
         "sentiment": str(data.get("sentiment", "none")),
         "mentions_14d": int(data.get("mentions_14d") or 0),

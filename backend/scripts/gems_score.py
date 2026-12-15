@@ -15,7 +15,6 @@ import json
 import logging
 import sys
 import time
-from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -32,7 +31,7 @@ from eqr.gems.daily import earnings, extend, score, scored
 from eqr.gems.features import daily, signals
 from eqr.gems.model import GemModel
 from eqr.gems.panel import load, nse_factors, save
-from eqr.gems.paper import CANDIDATES, MIN_TURNOVER, Rules, new_book, step, view
+from eqr.gems.paper import Rules, adopt, calls_of, equity, prices_of, step, view
 from eqr.listings import all_names
 from eqr.pipeline import Context
 from eqr.sources.bse import BseSource, bse_client
@@ -93,26 +92,9 @@ def run_book(
     if book["last_day"] is None:
         days = days[-1:]
     for d in days:
-        px = full[(full["day"] == d) & (full["volume"] > 0)]
-        prices = dict(
-            zip(
-                px["key"].astype(str),
-                zip(px["close"].astype(float), px["lp"].astype(float), strict=True),
-                strict=True,
-            )
-        )
         today = scored(model, rows[rows["day"] == d])
-        ok = today[(today["avg_turnover"] >= MIN_TURNOVER) & ~today["key"].astype(str).isin(red)]
-        calls = [
-            {
-                "key": str(r.key),
-                "p_gain": r.p_gain,
-                "p_crash": r.p_crash,
-                "turnover": r.avg_turnover,
-            }
-            for r in ok.sort_values("rank", ascending=False).head(CANDIDATES).itertuples()
-        ]
-        book = step(book, d, prices, calls)
+        today = today[~today["key"].astype(str).isin(red)]
+        book = step(book, d, prices_of(full[full["day"] == d]), calls_of(today))
     return book
 
 
@@ -212,16 +194,13 @@ def main() -> int:
     (GEMS / "latest.json").write_text(json.dumps(clean(out)))
 
     red = {k for k, r in scan_rows.items() if r.get("red_flags")}
-    rules = (
-        Rules(**model.meta["paper_rules"])
-        if model.meta.get("paper_rules")
-        else Rules("target, stop, quarter")
-    )
-    book = book or new_book(rules)
-    if not book["closed"] and book["rules"] != asdict(rules):
-        # Nothing has been sold yet: switch to the rule the latest validation chose. After the
-        # first sale the book keeps its rule, so its record stays one strategy.
-        book = {**book, "rules": asdict(rules)}
+    try:
+        rules = Rules(**model.meta["paper_rules"])
+    except (KeyError, TypeError):  # no rule chosen yet, or chosen for the old per-trade book
+        rules = Rules("default")
+    # A book from before the portfolio format is replaced; a book that has sold nothing yet
+    # takes the rule the latest validation chose, then keeps it so its record stays one strategy.
+    book = adopt(book, rules)
     book = run_book(book, full, rows, model, red)
     (GEMS / "ledger.json").write_text(json.dumps(book, default=str))
     backtest = read_json(GEMS / "paper_backtest.json", None)
@@ -232,14 +211,14 @@ def main() -> int:
                 **{k: v for k, v in backtest.items() if k != "book"},
                 **view(backtest["book"], names),
             }
-            if backtest
+            if backtest and backtest.get("book", {}).get("kind") == "portfolio"
             else None
         ),
     }
     (GEMS / "paper.json").write_text(json.dumps(clean(paper), default=str))
     print(
         f"Scored {len(gem_rows)} gems for {as_of}; paper book: {len(book['open'])} open, "
-        f"{len(book['pending_buy'])} buy calls, {len(book['closed'])} closed ({time.time() - t0:.0f}s)"
+        f"{len(book['pending_buy'])} buy calls, {len(book['closed'])} closed, equity Rs {equity(book):,.0f} ({time.time() - t0:.0f}s)"
     )
     return 0
 

@@ -112,17 +112,16 @@ def main() -> int:
     chosen = max(v_results, key=lambda n: v_results[n]["picks"]["mean_after_tax"])
     print(f"  Chosen: {chosen}")
 
-    px_cols = ["day", "key", "close", "lp", "volume"]
+    px_cols = ["day", "key", "close", "lp", "volume", "r"]
     v_daily = scored(v_models[chosen], daily(full, valid, split, events, covered))
     v_px = full.loc[(full["day"] >= valid) & (full["day"] < split), px_cols]
     rules, rule_results = choose_rules(v_px, v_daily)
-    print("  Paper-trading exit rules on the validation year:")
-    for r in rule_results:
-        roc = r["return_on_capital"]
+    print("  Paper portfolio (Rs 20 lakh, up to 5 positions) on the validation year:")
+    for r in sorted(rule_results, key=lambda r: -r["growth_after_tax"]):
         print(
-            f"    {r['rules']}: {r['trades']} trades, after tax {roc:+.1%} on capital"
-            if roc is not None
-            else f"    {r['rules']}: no trades"
+            f"    {r['rules']}: {r['trades']} trades, {r['growth_after_tax']:+.1%} after tax, "
+            f"{r['quarters_met']} of {r['quarters_full']} quarters at +{GAIN_BAR:.0%}, "
+            f"worst drop {r['max_drawdown']:.0%}"
         )
     print(f"  Chosen rule: {rules.describe()}")
     del v_daily, v_px
@@ -142,13 +141,15 @@ def main() -> int:
     t_daily = scored(model, daily(full, split, None, events, covered))
     t_px = full.loc[full["day"] >= split, px_cols]
     book = simulate(t_px, t_daily, rules)
-    s = summary(book["closed"], rules)
-    if s["trades"]:
-        print(
-            f"  Paper trading the test stretch: {s['trades']} trades, {s['won']} made money, "
-            f"{s['reached_target']} reached the target, {s['crashed']} fell 20%+; after costs and tax "
-            f"Rs {s['pat']:,.0f} on Rs {s['capital']:,.0f} of capital ({s['return_on_capital']:+.1%})"
-        )
+    s = summary(book)
+    print(
+        f"  Paper portfolio on the test stretch: Rs {s['capital']:,.0f} -> Rs {s['equity']:,.0f} "
+        f"({s['growth']:+.1%} before tax, Rs {s['after_tax_equity']:,.0f} after tax on realised gains); "
+        f"{s['trades']} trades, {s['won']} made money; {s['quarters_met']} of {s['quarters_full']} "
+        f"full quarters cleared +{GAIN_BAR:.1%}; worst drop {s['max_drawdown']:.0%}"
+    )
+    for q in s["quarters"]:
+        print(f"    {q['quarter']}: {q['growth']:+.1%}{' (part)' if q['partial'] else ''}")
     (gems / "paper_backtest.json").write_text(
         json.dumps(
             {

@@ -329,8 +329,11 @@ export type Gems = {
 
 export type PaperRules = {
   name: string;
-  picks_per_day: number;
   max_open: number;
+  min_odds: number;
+  sizing: string;
+  max_weight: number;
+  buys_per_day: number;
   target: number | null;
   trail: number | null;
   stop: number | null;
@@ -349,6 +352,8 @@ export type PaperTrade = Named &
     reason: string;
     held: number;
     gross: number;
+    size: number;
+    volume: number | null;
     p_gain: number;
     p_crash: number;
     turnover: number;
@@ -362,41 +367,74 @@ export type PaperPosition = Named &
     last_day: string;
     held: number;
     gross: number;
+    size: number;
+    value: number;
+    weight: number | null;
+    volume: number | null;
+    change: number | null;
     p_gain: number;
     p_crash: number;
     turnover: number;
     sell_call: string | null;
     sell_signal: string | null;
   };
+export type PaperQuarter = {
+  quarter: string;
+  from: string;
+  to: string;
+  start: number;
+  end: number;
+  growth: number;
+  met: boolean;
+  partial: boolean;
+};
 export type PaperSummary = {
   trades: number;
-  won?: number;
-  reached_target?: number;
-  crashed?: number;
-  avg_gross?: number;
-  median_gross?: number;
-  avg_held?: number;
-  gross_pnl?: number;
-  costs?: number;
-  tax?: number;
-  pat?: number;
-  capital?: number;
-  return_on_capital?: number;
-  from?: string;
-  to?: string;
-  tax_by_fy?: Record<string, number>;
+  won: number;
+  reached_target: number;
+  crashed: number;
+  avg_gross: number | null;
+  median_gross: number | null;
+  avg_held: number | null;
+  capital: number;
+  equity: number;
+  cash: number;
+  invested: number;
+  growth: number;
+  gross_pnl: number;
+  costs: number;
+  tax: number;
+  pat: number;
+  after_tax_equity: number;
+  max_drawdown: number;
+  quarters: PaperQuarter[];
+  quarters_met: number;
+  quarters_full: number;
+  from: string | null;
+  to: string | null;
+  tax_by_fy: Record<string, number>;
 };
 export type PaperBook = {
   rules: PaperRules;
   rules_text: string;
-  position: number;
   started: string | null;
   last_day: string | null;
   open: PaperPosition[];
-  buy_calls: (Named & { signal_day: string; p_gain: number; p_crash: number; turnover: number })[];
+  buy_calls: (Named & {
+    signal_day: string;
+    p_gain: number;
+    p_crash: number;
+    turnover: number;
+    planned_size: number;
+    signal_price: number | null;
+    signal_volume: number | null;
+    signal_change: number | null;
+  })[];
   closed: PaperTrade[];
   missed: number;
+  curve: [string, number][];
   summary: PaperSummary;
+  target_quarter: number;
 };
 export type Paper = {
   missing?: boolean;
@@ -406,7 +444,7 @@ export type Paper = {
         tested_from: string;
         model_fitted_to: string;
         recipe: string;
-        rule_choice: { rules: string; trades: number; pat: number | null; return_on_capital: number | null }[];
+        rule_choice: { rules: string; trades: number; growth_after_tax: number; quarters_met: number; max_drawdown: number }[];
       })
     | null;
 };
