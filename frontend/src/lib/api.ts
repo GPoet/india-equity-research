@@ -354,6 +354,8 @@ export type PaperTrade = Named &
     gross: number;
     size: number;
     volume: number | null;
+    buy_sessions: number;
+    sell_sessions: number;
     p_gain: number;
     p_crash: number;
     turnover: number;
@@ -361,12 +363,12 @@ export type PaperTrade = Named &
 export type PaperPosition = Named &
   Money & {
     buy_signal: string;
-    buy_day: string;
-    buy_price: number;
-    last_price: number;
+    buy_day: string | null;
+    buy_price: number | null;
+    last_price: number | null;
     last_day: string;
     held: number;
-    gross: number;
+    gross: number | null;
     size: number;
     value: number;
     weight: number | null;
@@ -377,6 +379,9 @@ export type PaperPosition = Named &
     turnover: number;
     sell_call: string | null;
     sell_signal: string | null;
+    status: string;
+    target: number;
+    sold_value: number;
   };
 export type PaperQuarter = {
   quarter: string;
@@ -426,6 +431,7 @@ export type PaperBook = {
     p_crash: number;
     turnover: number;
     planned_size: number;
+    days_to_fill: number | null;
     signal_price: number | null;
     signal_volume: number | null;
     signal_change: number | null;

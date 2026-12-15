@@ -139,7 +139,13 @@ function Calls({ book }: { book: PaperBook }) {
             {book.buy_calls.map((c) => (
               <tr key={c.key}>
                 <td><Stock s={c} /></td>
-                <td className="num">{rupees(c.planned_size)}<div className="stock-name">trades {inrShort(c.turnover)} a day</div></td>
+                <td className="num">
+                  {rupees(c.planned_size)}
+                  <div className="stock-name">
+                    trades {inrShort(c.turnover)} a day
+                    {c.days_to_fill !== null && c.days_to_fill > 1 && `, about ${Math.min(5, Math.ceil(c.days_to_fill))} sessions to buy`}
+                  </div>
+                </td>
                 <td className="num">{rupees(c.signal_price, true)}</td>
                 <td className="num">{shares(c.signal_volume)}</td>
                 <td className="num"><DayMove x={c.signal_change} /></td>
@@ -171,7 +177,7 @@ function OpenTable({ book }: { book: PaperBook }) {
             <th className="num">Days held</th>
             <th className="num">Gain</th>
             <th className="num" title="If sold at the last close, after costs and tax">Profit after tax now</th>
-            <th>Sell call</th>
+            <th>Status</th>
           </tr>
         </thead>
         <tbody>
@@ -179,8 +185,14 @@ function OpenTable({ book }: { book: PaperBook }) {
             <tr key={p.key}>
               <td><Stock s={p} /></td>
               <td>{longDate(p.buy_day)}</td>
-              <td className="num">{rupees(p.size)}<div className="stock-name">now {rupees(p.value)}, {pct(p.weight, false, 0)} of the book</div></td>
-              <td className="num">{rupees(p.buy_price, true)}</td>
+              <td className="num">
+                {rupees(p.size)}
+                <div className="stock-name">
+                  now {rupees(p.value)}, {pct(p.weight, false, 0)} of the book
+                  {p.size < 0.99 * p.target && !p.sell_call && `; aiming for ${rupees(p.target)}`}
+                </div>
+              </td>
+              <td className="num">{rupees(p.buy_price, true)}<div className="stock-name">average</div></td>
               <td className="num">{rupees(p.last_price, true)}<div className="stock-name">{longDate(p.last_day)}</div></td>
               <td className="num">{shares(p.volume)}</td>
               <td className="num"><DayMove x={p.change} /></td>
@@ -189,10 +201,13 @@ function OpenTable({ book }: { book: PaperBook }) {
               <td className="num"><Signed x={p.pat}>{rupees(p.pat)}</Signed></td>
               <td>
                 {p.sell_call ? (
-                  <span className="tag bad" title={`Called at the close of ${longDate(p.sell_signal)}; sells at the next close`}>Sell: {p.sell_call}</span>
+                  <span className="tag bad" title={`Called at the close of ${longDate(p.sell_signal)}; selling from the next session`}>
+                    Sell: {p.sell_call}
+                  </span>
                 ) : (
-                  <span className="muted small">hold</span>
+                  <span className="muted small">{p.status}</span>
                 )}
+                {p.sell_call && p.sold_value > 0 && <div className="stock-name">{rupees(p.sold_value)} sold so far</div>}
               </td>
             </tr>
           ))}
@@ -234,10 +249,10 @@ function TradeLog({ book }: { book: PaperBook }) {
                 <td><Stock s={t} /></td>
                 <td>{longDate(t.buy_day)}</td>
                 <td className="num">{rupees(t.size)}</td>
-                <td className="num">{rupees(t.buy_price, true)}</td>
+                <td className="num">{rupees(t.buy_price, true)}<div className="stock-name">avg over {t.buy_sessions} session{t.buy_sessions === 1 ? "" : "s"}</div></td>
                 <td className="num">{shares(t.volume)}</td>
                 <td>{longDate(t.sell_day)}</td>
-                <td className="num">{rupees(t.sell_price, true)}</td>
+                <td className="num">{rupees(t.sell_price, true)}<div className="stock-name">avg over {t.sell_sessions} session{t.sell_sessions === 1 ? "" : "s"}</div></td>
                 <td className="small">{t.reason}</td>
                 <td className="num">{t.held}</td>
                 <td className="num"><Signed x={t.gross}>{pct(t.gross, true)}</Signed></td>
@@ -293,7 +308,9 @@ export function PaperView() {
       <p className="muted" style={{ margin: "0.5rem 0 1.25rem", maxWidth: "46rem" }}>
         The gem agent runs a pretend ₹20 lakh portfolio on its own calls, aiming to grow it +27% a quarter. It holds at most five
         stocks, puts money only into its strongest calls, sizes each bet itself, and sells when its exit rule fires. A call made at
-        one day&apos;s close fills at the next day&apos;s close, because it can only be known after the market shuts.
+        one day&apos;s close is acted on from the next session, because it can only be known after the market shuts. In thinly
+        traded stocks it buys and sells over several sessions, at most 5% of each day&apos;s trading, so its own orders don&apos;t move
+        the price.
       </p>
       {error && <p className="error">{error}</p>}
       {data?.missing && <p className="muted">The paper book starts after the next scheduled scan.</p>}

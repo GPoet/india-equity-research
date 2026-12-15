@@ -43,6 +43,7 @@ class Rules:
     sizing: str = "conviction"  # "equal": budget / max_open; "conviction": more for stronger calls
     max_weight: float = 0.35  # no position above this share of the portfolio
     buys_per_day: int = 1
+    build_days: int = 5  # sessions to build a position toward its chosen size
     target: float | None = GAIN_BAR  # sell when up this much (gross) ...
     trail: float | None = None  # ... or, once there, on this fall from the peak
     stop: float | None = CRASH_BAR  # sell when down this much
@@ -72,8 +73,11 @@ class Rules:
         exits.append(f"sell after {self.max_days} trading days")
         return (
             f"At most {self.max_open} positions. Buys only calls with odds of {self.min_odds:.0%} or "
-            f"better of clearing the bar, at most {self.buys_per_day} a day, sized at {sizing}, "
-            "never above 5% of a day's trading in the stock. Exits: " + ", ".join(exits) + "."
+            f"better of clearing the bar, at most {self.buys_per_day} new a day, sized at {sizing}. "
+            f"Each position is bought over up to {self.build_days} sessions and sold over as many as "
+            "it takes, never more than 5% of a day's trading in the stock. Exits: "
+            + ", ".join(exits)
+            + "."
         )
 
 
@@ -120,15 +124,21 @@ def rules_of(book: dict[str, Any]) -> Rules:
 
 
 def _value(pos: dict[str, Any]) -> float:
-    return pos["cost"] * float(np.exp(pos["last_lp"] - pos["lp"]))
+    """What the shares still held are worth at the last close."""
+    return pos["units"] * float(np.exp(pos["last_lp"]))
 
 
 def equity(book: dict[str, Any]) -> float:
     return book["cash"] + sum(_value(p) for p in book["open"])
 
 
-def _exit_reason(pos: dict[str, Any], lp: float, rules: Rules) -> str | None:
-    gain = float(np.exp(lp - pos["lp"]) - 1)
+def _gain(pos: dict[str, Any]) -> float:
+    """Gain on the average buy price (split-adjusted), before costs."""
+    return float(np.exp(pos["last_lp"] - pos["lp"]) - 1)
+
+
+def _exit_reason(pos: dict[str, Any], rules: Rules) -> str | None:
+    gain = _gain(pos)
     peak = float(np.exp(pos["peak_lp"] - pos["lp"]) - 1)
     if rules.stop is not None and gain <= rules.stop:
         return "stop loss"
@@ -136,11 +146,36 @@ def _exit_reason(pos: dict[str, Any], lp: float, rules: Rules) -> str | None:
         if rules.trail is None and gain >= rules.target:
             return "target reached"
         if rules.trail is not None and peak >= rules.target:
-            if np.exp(lp - pos["peak_lp"]) - 1 <= -rules.trail:
+            if np.exp(pos["last_lp"] - pos["peak_lp"]) - 1 <= -rules.trail:
                 return "fell back from the peak"
     if pos["held"] >= rules.max_days:
         return "a quarter is up"
     return None
+
+
+def _close_trade(pos: dict[str, Any], iso: str) -> dict[str, Any]:
+    pnl = pos["sold_value"] - pos["cost"]
+    return {
+        "key": pos["key"],
+        "buy_signal": pos["signal_day"],
+        "buy_day": pos["day"],
+        "buy_price": pos["cost"] / pos["shares"],
+        "sell_signal": pos["selling"]["signal_day"],
+        "sell_day": iso,
+        "sell_price": pos["sold_value"] / pos["sold_shares"],
+        "reason": pos["selling"]["reason"],
+        "held": pos["held"],
+        "gross": pos["sold_value"] / pos["cost"] - 1,
+        "size": pos["cost"],
+        "pnl": pnl,
+        "costs": pos["costs"],
+        "buy_sessions": pos["buy_sessions"],
+        "sell_sessions": pos["sell_sessions"],
+        "volume": pos["volume_in"],
+        "p_gain": pos["p_gain"],
+        "p_crash": pos["p_crash"],
+        "turnover": pos["turnover"],
+    }
 
 
 def step(
@@ -150,102 +185,127 @@ def step(
     candidates: Iterable[dict[str, Any]],
 ) -> dict[str, Any]:
     """Advance the book by one trading day. `prices`: key -> (close, split-adjusted log price,
-    volume, day's move) for stocks that traded. `candidates`: that day's calls, best first,
-    each with key, p_gain, p_crash, turnover. Returns a new book."""
+    shares traded, day's move) for stocks that traded. `candidates`: that day's calls, best
+    first, each with key, p_gain, p_crash, turnover. Returns a new book.
+
+    Buying and selling are spread over days: on any day the book trades at most 5% of the
+    value the stock traded that day, at the close. A position is built over up to
+    `build_days` sessions toward the size the agent chose; a sale continues until all is sold."""
     rules = rules_of(book)
     iso = day.isoformat()
     cash = float(book["cash"])
     closed = list(book["closed"])
-    still_selling, sold = [], set()
-    for ps in book["pending_sell"]:
-        pos = next(p for p in book["open"] if p["key"] == ps["key"])
-        if ps["key"] not in prices:
-            still_selling.append(ps)
-            continue
-        close, lp, _, _ = prices[ps["key"]]
-        gross = float(np.exp(lp - pos["lp"]) - 1)
-        cash += pos["cost"] * (1 + gross) - pos["cost"] * COSTS
-        closed.append(
-            {
-                "key": pos["key"],
-                "buy_signal": pos["signal_day"],
-                "buy_day": pos["day"],
-                "buy_price": pos["price"],
-                "sell_signal": ps["signal_day"],
-                "sell_day": iso,
-                "sell_price": close,
-                "reason": ps["reason"],
-                "held": pos["held"] + 1,
-                "gross": gross,
-                "size": pos["cost"],
-                "volume": pos["volume_in"],
-                "p_gain": pos["p_gain"],
-                "p_crash": pos["p_crash"],
-                "turnover": pos["turnover"],
-            }
-        )
-        sold.add(ps["key"])
+    missed = book["missed"]
 
-    held_open = []
+    # Mark every position to today's close.
+    positions = []
     for p in book["open"]:
-        if p["key"] in sold:
-            continue
         q = dict(p, held=p["held"] + 1)
         if q["key"] in prices:
             close, lp, volume, change = prices[q["key"]]
             q.update(last_price=close, last_lp=lp, last_day=iso, volume=volume, change=change)
-            q["peak_lp"] = max(q["peak_lp"], lp)
+            if q["units"] > 0:
+                q["peak_lp"] = max(q["peak_lp"], lp)
         else:
             q.update(volume=0.0, change=0.0)
-        held_open.append(q)
+        positions.append(q)
 
-    missed = book["missed"]
-    worth = cash + sum(_value(p) for p in held_open)
+    # Yesterday's buy calls open new positions (bought from today, up to the chosen size).
+    worth = cash + sum(_value(p) for p in positions)
     for pb in book["pending_buy"]:
-        if pb["key"] not in prices or any(p["key"] == pb["key"] for p in held_open):
+        if any(p["key"] == pb["key"] for p in positions) or len(positions) >= rules.max_open:
             missed += 1
             continue
-        close, lp, volume, change = prices[pb["key"]]
-        size = min(rules.weight(pb["p_gain"]) * worth, cash, CAPACITY_SHARE * pb["turnover"])
-        if size < MIN_TICKET or len(held_open) >= rules.max_open:
+        target = min(rules.weight(pb["p_gain"]) * worth, cash)
+        if target < MIN_TICKET:
             missed += 1
             continue
-        cash -= size
-        held_open.append(
+        positions.append(
             {
                 **pb,
-                "day": iso,
-                "price": close,
-                "lp": lp,
-                "peak_lp": lp,
+                "day": None,
+                "target": target,
+                "cost": 0.0,
+                "units": 0.0,
+                "shares": 0.0,
+                "costs": 0.0,
+                "lp": 0.0,
+                "peak_lp": -np.inf,
                 "held": 0,
-                "cost": size,
-                "volume_in": volume,
-                "last_price": close,
-                "last_lp": lp,
-                "last_day": iso,
-                "volume": volume,
-                "change": change,
+                "building": True,
+                "buy_sessions": 0,
+                "build_days_used": 0,
+                "selling": None,
+                "sold_value": 0.0,
+                "sold_shares": 0.0,
+                "sell_sessions": 0,
+                "volume_in": None,
+                "last_price": None,
+                "last_lp": 0.0,
+                "last_day": None,
+                "volume": None,
+                "change": None,
             }
         )
 
-    selling = {ps["key"] for ps in still_selling}
-    new_sells = list(still_selling)
-    for q in held_open:
-        if q["key"] in selling or q["key"] not in prices or q["day"] == iso:
-            continue
-        reason = _exit_reason(q, prices[q["key"]][1], rules)
-        if reason:
-            new_sells.append({"key": q["key"], "signal_day": iso, "reason": reason})
+    kept = []
+    for q in positions:
+        px = prices.get(q["key"])
+        room = CAPACITY_SHARE * px[0] * px[2] if px else 0.0  # 5% of today's value traded
+        if q["selling"] and px and q["units"] > 0:
+            close, lp = px[0], px[1]
+            value = q["units"] * float(np.exp(lp))
+            sell = value if value - room < max(5_000.0, 0.01 * q["cost"]) else room
+            q["units"] -= sell / float(np.exp(lp))
+            q["sold_value"] += sell
+            q["sold_shares"] += sell / close
+            q["costs"] += sell * COSTS / 2
+            q["sell_sessions"] += 1
+            cash += sell * (1 - COSTS / 2)
+            if sell >= value:
+                closed.append(_close_trade(q, iso))
+                continue
+        elif q["building"]:
+            q["build_days_used"] += 1
+            buy = min(q["target"] - q["cost"], room, cash / (1 + COSTS / 2))
+            if px and buy >= 1_000.0:
+                close, lp, volume = px[0], px[1], px[2]
+                q["units"] += buy / float(np.exp(lp))
+                q["shares"] += buy / close
+                q["cost"] += buy
+                q["costs"] += buy * COSTS / 2
+                q["buy_sessions"] += 1
+                q["lp"] = float(np.log(q["cost"] / q["units"]))
+                q["peak_lp"] = max(q["peak_lp"], lp)
+                q.update(last_price=close, last_lp=lp, last_day=iso)
+                if q["day"] is None:
+                    q.update(day=iso, held=0, volume_in=volume)
+                cash -= buy * (1 + COSTS / 2)
+            if q["cost"] >= 0.99 * q["target"] or q["build_days_used"] >= rules.build_days:
+                q["building"] = False
+            if not q["building"] and q["cost"] == 0:
+                missed += 1  # never traded while the agent was buying
+                continue
+        kept.append(q)
 
-    taken = {q["key"] for q in held_open}
-    slots = min(rules.buys_per_day, rules.max_open - len(held_open))
+    # Sell calls at today's close (carried out from the next session).
+    for q in kept:
+        if q["selling"] or q["units"] <= 0 or q["last_day"] != iso or q["day"] == iso:
+            continue
+        reason = _exit_reason(q, rules)
+        if reason:
+            q["selling"] = {"reason": reason, "signal_day": iso}
+            q["building"] = False
+
+    # Buy calls for tomorrow: only when there is a free slot and money, only strong calls.
+    taken = {q["key"] for q in kept}
+    slots = min(rules.buys_per_day, rules.max_open - len(kept))
     buys: list[dict[str, Any]] = []
     if cash >= MIN_TICKET:
         for c in candidates:
             if len(buys) >= slots or c["p_gain"] < rules.min_odds:
                 break  # best first: nothing further down clears the bar either
-            if c["key"] in taken or CAPACITY_SHARE * c["turnover"] < MIN_TICKET:
+            if c["key"] in taken:
                 continue
             px = prices.get(c["key"])
             buys.append(
@@ -266,9 +326,9 @@ def step(
         "cash": cash,
         "started": book["started"] or iso,
         "last_day": iso,
-        "open": held_open,
+        "open": kept,
         "pending_buy": buys,
-        "pending_sell": new_sells,
+        "pending_sell": [],
         "closed": closed,
         "missed": missed,
     }
@@ -276,11 +336,9 @@ def step(
     return out
 
 
-def money(gross: float, size: float) -> dict[str, float]:
-    """One trade in rupees: costs on the round trip, short-term capital gains tax on a profit
-    (20% + 4% cess), profit after tax. Losses pay no tax here; the summary sets them off."""
-    pnl = size * gross
-    costs = size * COSTS
+def money(pnl: float, costs: float) -> dict[str, float]:
+    """One trade in rupees: short-term capital gains tax on a profit after costs (20% + 4%
+    cess) and profit after tax. Losses pay no tax here; the summary sets them off."""
     net = pnl - costs
     tax = TAX * max(net, 0.0)
     return {"pnl": pnl, "costs": costs, "tax": tax, "pat": net - tax}
@@ -327,7 +385,7 @@ def summary(book: dict[str, Any]) -> dict[str, Any]:
     nets: dict[str, float] = {}
     gross_pnl = costs = 0.0
     for t in closed:
-        m = money(t["gross"], t["size"])
+        m = money(t["pnl"], t["costs"])
         gross_pnl += m["pnl"]
         costs += m["costs"]
         fy = _fy(t["sell_day"])
@@ -453,43 +511,55 @@ def view(book: dict[str, Any], names: dict[str, dict[str, Any]]) -> dict[str, An
         }
 
     closed = [
-        {**label(t["key"]), **t, **money(t["gross"], t["size"])}
+        {**label(t["key"]), **t, **money(t["pnl"], t["costs"])}
         for t in sorted(book["closed"], key=lambda t: t["sell_day"], reverse=True)
     ]
-    selling = {ps["key"]: ps for ps in book["pending_sell"]}
     open_ = []
     for p in book["open"]:
-        gross = float(np.exp(p["last_lp"] - p["lp"]) - 1)
-        ps = selling.get(p["key"])
+        value = _value(p)
+        sell_cost = value * COSTS / 2
+        if p["selling"]:
+            status = f"selling ({p['selling']['reason']}): {p['sell_sessions']} sessions so far"
+        elif p["building"]:
+            status = f"buying: {p['buy_sessions']} sessions, {p['cost'] / p['target']:.0%} of the size it chose"
+        else:
+            status = "holding"
         open_.append(
             {
                 **label(p["key"]),
                 "buy_signal": p["signal_day"],
                 "buy_day": p["day"],
-                "buy_price": p["price"],
+                "buy_price": p["cost"] / p["shares"] if p["shares"] else None,
                 "last_price": p["last_price"],
                 "last_day": p["last_day"],
-                "held": p["held"],
-                "gross": gross,
+                "held": p["held"] if p["day"] else 0,
+                "gross": _gain(p) if p["units"] > 0 else None,
                 "size": p["cost"],
-                "value": _value(p),
-                "weight": _value(p) / worth if worth else None,
+                "target": p["target"],
+                "value": value,
+                "weight": value / worth if worth else None,
                 "volume": p.get("volume"),
                 "change": p.get("change"),
                 "p_gain": p["p_gain"],
                 "p_crash": p["p_crash"],
                 "turnover": p["turnover"],
-                "sell_call": ps["reason"] if ps else None,
-                "sell_signal": ps["signal_day"] if ps else None,
-                **money(gross, p["cost"]),
+                "status": status,
+                "sell_call": p["selling"]["reason"] if p["selling"] else None,
+                "sell_signal": p["selling"]["signal_day"] if p["selling"] else None,
+                "sold_value": p["sold_value"],
+                **money(value + p["sold_value"] - p["cost"], p["costs"] + sell_cost),
             }
         )
     calls = [
         {
             **label(b["key"]),
             **b,
-            "planned_size": min(
-                rules.weight(b["p_gain"]) * worth, book["cash"], CAPACITY_SHARE * b["turnover"]
+            "planned_size": min(rules.weight(b["p_gain"]) * worth, book["cash"]),
+            "days_to_fill": (
+                min(rules.weight(b["p_gain"]) * worth, book["cash"])
+                / (CAPACITY_SHARE * b["turnover"])
+                if b["turnover"]
+                else None
             ),
         }
         for b in book["pending_buy"]
@@ -499,7 +569,7 @@ def view(book: dict[str, Any], names: dict[str, dict[str, Any]]) -> dict[str, An
         "rules_text": rules.describe(),
         "started": book["started"],
         "last_day": book["last_day"],
-        "open": sorted(open_, key=lambda p: p["buy_day"], reverse=True),
+        "open": sorted(open_, key=lambda p: p["buy_day"] or "9999", reverse=True),
         "buy_calls": calls,
         "closed": closed,
         "missed": book["missed"],
